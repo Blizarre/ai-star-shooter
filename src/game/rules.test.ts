@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyShopPurchase,
+  BIOME_LANDMARK_CYCLE,
   canBuyShopItem,
   circleHit,
   computeKillScore,
@@ -14,6 +15,7 @@ import {
   getStageConfig,
   insertHighScore,
   pointToSegmentDistSq,
+  resolveBiomeTileSlot,
   sanitizeInitials,
 } from './rules';
 import { SEED_HIGH_SCORES } from './constants';
@@ -141,3 +143,26 @@ test('High score leaderboard sorts descending, caps at 10, and sanitizes initial
   assert.equal(updated[0].score, 999999);
   assert.ok(updated.length <= 10);
 });
+
+test('Stage tile pacing keeps high-detail landmarks at 20% (2-3 appearances per stage)', () => {
+  assert.equal(BIOME_LANDMARK_CYCLE, 5);
+
+  // Stage starts over pure ambient filler
+  assert.equal(resolveBiomeTileSlot(0, 4).isLandmark, false);
+  assert.equal(resolveBiomeTileSlot(1, 4).isLandmark, false);
+
+  // Across a 15-tile stage span (3 full cycles), exactly 3 landmarks appear (20%)
+  const landmarkSlots: number[] = [];
+  const landmarkIndices: number[] = [];
+  for (let i = 0; i < 15; i++) {
+    const slot = resolveBiomeTileSlot(i, 4);
+    if (slot.isLandmark) {
+      landmarkSlots.push(i);
+      landmarkIndices.push(slot.landmarkIndex);
+    }
+  }
+  assert.equal(landmarkSlots.length, 3);
+  assert.equal(landmarkSlots.length / 15, 0.2);
+  assert.deepEqual(landmarkIndices, [0, 1, 2]);
+});
+

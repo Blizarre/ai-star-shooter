@@ -1,3 +1,4 @@
+import { getArtAssets } from './artAssets';
 import { ChiptuneAudio } from './audio';
 import { renderBiomeBackground } from './backgrounds';
 import {
@@ -297,6 +298,7 @@ export class StarXEngine {
     this.ctx.imageSmoothingEnabled = false;
     this.atlas = getSpriteAtlas();
     this.bossSprites = getBossSprites();
+    getArtAssets(); // Start preloading GDD biome & hero ship pixel-art immediately
     this.audio = new ChiptuneAudio();
     this.callbacks = callbacks;
 
@@ -375,6 +377,7 @@ export class StarXEngine {
     this.stageScrapEarned = 0;
     this.stagePartsDestroyed = 0;
     this.stageTookHullDamage = false;
+    this.scrollDist = 0;
     this.defeatBeatTimer = 0;
     this.hitstop = 0;
     this.trauma = 0;
@@ -749,8 +752,8 @@ export class StarXEngine {
     // Thruster flame particles
     if (Math.random() < dt * 32) {
       const color = this.overdriveTimer > 0 ? '#FDE047' : '#38BDF8';
-      this.spawnParticles(this.playerX - 5, this.playerY + 17, color, 1, 25);
-      this.spawnParticles(this.playerX + 5, this.playerY + 17, color, 1, 25);
+      this.spawnParticles(this.playerX - 5, this.playerY + 25, color, 1, 28);
+      this.spawnParticles(this.playerX + 5, this.playerY + 25, color, 1, 28);
     }
 
     // Wingman shield reboot cooldowns
@@ -860,8 +863,8 @@ export class StarXEngine {
     const side = index === 0 ? -1 : 1;
     const bob = Math.sin(this.time * 5 + index * Math.PI) * 3;
     return {
-      x: this.playerX + side * 30,
-      y: this.playerY + 6 + bob,
+      x: this.playerX + side * 38,
+      y: this.playerY + 8 + bob,
     };
   }
 
@@ -2474,45 +2477,68 @@ export class StarXEngine {
       return;
     }
 
+    const artHero = getArtAssets().heroByWeapon;
+    const frames = artHero
+      ? artHero[this.upgrades.activeWeapon]
+      : this.atlas.playerByWeapon[this.upgrades.activeWeapon];
     const sprite =
       this.playerBank < -0.35
-        ? this.atlas.playerLeft
+        ? frames.left
         : this.playerBank > 0.35
-          ? this.atlas.playerRight
-          : this.atlas.playerCenter;
+          ? frames.right
+          : frames.center;
 
     if (drawShadow) {
-      ctx.fillStyle = 'rgba(4, 10, 20, 0.38)';
+      ctx.fillStyle = 'rgba(4, 10, 20, 0.42)';
       ctx.beginPath();
-      ctx.ellipse(this.playerX + 12, this.playerY + 14, 14, 10, 0, 0, Math.PI * 2);
+      ctx.ellipse(this.playerX + 14, this.playerY + 18, 22, 16, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // Overdrive golden aura
     if (this.overdriveTimer > 0) {
       ctx.strokeStyle = '#FDE047';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(this.playerX, this.playerY, 22 + Math.sin(this.time * 24) * 2, 0, Math.PI * 2);
+      ctx.arc(this.playerX, this.playerY, 34 + Math.sin(this.time * 24) * 2.5, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Aegis Energy Shield bubble
-    if (this.upgrades.shield > 0 && this.phase === 'playing') {
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.62)';
-      ctx.fillStyle = 'rgba(14, 165, 233, 0.12)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(this.playerX, this.playerY, 20, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
+    // Animated twin plasma afterburner flare beneath rear nozzles
+    const flameLen = 6 + (Math.floor(this.time * 30) % 2) * 5;
+    const flameY = artHero ? Math.floor(this.playerY + 24) : Math.floor(this.playerY + 23);
+    ctx.fillStyle = this.overdriveTimer > 0 ? '#FACC15' : '#0EA5E9';
+    ctx.fillRect(Math.floor(this.playerX - 7), flameY, 4, flameLen);
+    ctx.fillRect(Math.floor(this.playerX + 3), flameY, 4, flameLen);
+    ctx.fillStyle = '#E0F2FE';
+    ctx.fillRect(Math.floor(this.playerX - 6), flameY, 2, Math.max(3, flameLen - 3));
+    ctx.fillRect(Math.floor(this.playerX + 4), flameY, 2, Math.max(3, flameLen - 3));
 
     ctx.drawImage(
       sprite,
       Math.floor(this.playerX - sprite.width / 2),
       Math.floor(this.playerY - sprite.height / 2)
     );
+
+    // Glowing Aegis Energy Shield Sphere with top-left specular crescent (matches hero_ship_sheet!)
+    if (this.upgrades.shield > 0 && this.phase === 'playing') {
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.14)';
+      ctx.beginPath();
+      ctx.arc(this.playerX, this.playerY, 32, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(this.playerX, this.playerY, 32, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(this.playerX, this.playerY, 28, Math.PI * 1.05, Math.PI * 1.48);
+      ctx.stroke();
+    }
 
     // Wingman drones
     for (let w = 0; w < this.upgrades.wingmen; w++) {
@@ -2860,32 +2886,46 @@ export class StarXEngine {
   private drawPlayerBullets(ctx: CanvasRenderingContext2D): void {
     for (const b of this.playerBullets) {
       if (b.weapon === 'vulcan') {
+        // Tapered fiery gold-to-white spread darts matching hero_ship_sheet
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.5)';
+        ctx.fillRect(Math.floor(b.x - 4), Math.floor(b.y - 10), 8, 18);
         ctx.fillStyle = '#F59E0B';
-        ctx.fillRect(Math.floor(b.x - 3), Math.floor(b.y - 8), 6, 15);
+        ctx.fillRect(Math.floor(b.x - 3), Math.floor(b.y - 9), 6, 16);
         ctx.fillStyle = '#FEF08A';
-        ctx.fillRect(Math.floor(b.x - 1.5), Math.floor(b.y - 6), 3, 11);
-      } else if (b.weapon === 'plasma') {
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
-        ctx.fillRect(Math.floor(b.x - 5), Math.floor(b.y - 16), 10, 30);
-        ctx.fillStyle = '#22D3EE';
-        ctx.fillRect(Math.floor(b.x - 3), Math.floor(b.y - 14), 6, 26);
+        ctx.fillRect(Math.floor(b.x - 2), Math.floor(b.y - 8), 4, 12);
         ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(Math.floor(b.x - 1), Math.floor(b.y - 12), 2, 22);
+        ctx.fillRect(Math.floor(b.x - 1), Math.floor(b.y - 7), 2, 7);
+      } else if (b.weapon === 'plasma') {
+        // Intense glowing electric-cyan rail beam
+        ctx.fillStyle = 'rgba(6, 182, 212, 0.42)';
+        ctx.fillRect(Math.floor(b.x - 6), Math.floor(b.y - 20), 12, 38);
+        ctx.fillStyle = '#22D3EE';
+        ctx.fillRect(Math.floor(b.x - 3), Math.floor(b.y - 18), 6, 34);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(Math.floor(b.x - 1.5), Math.floor(b.y - 16), 3, 28);
       } else if (b.weapon === 'wave') {
+        // Glowing neon-magenta sonic crescent wave
+        ctx.strokeStyle = 'rgba(217, 70, 239, 0.45)';
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y + 6, b.radius, Math.PI * 1.14, Math.PI * 1.86);
+        ctx.stroke();
         ctx.strokeStyle = '#E879F9';
         ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.arc(b.x, b.y + 6, b.radius, Math.PI * 1.15, Math.PI * 1.85);
         ctx.stroke();
-        ctx.strokeStyle = '#FDF4FF';
+        ctx.strokeStyle = '#FFFFFF';
         ctx.lineWidth = 1.5;
         ctx.stroke();
       } else {
-        // Homing lime missile
+        // Detailed silver-lime homing missile with glowing lime exhaust trail
+        ctx.fillStyle = 'rgba(132, 204, 22, 0.45)';
+        ctx.fillRect(Math.floor(b.x - 2), Math.floor(b.y + 6), 4, 10);
+        ctx.fillStyle = '#64748B';
+        ctx.fillRect(Math.floor(b.x - 3), Math.floor(b.y - 4), 6, 10);
         ctx.fillStyle = '#84CC16';
-        ctx.fillRect(Math.floor(b.x - 3), Math.floor(b.y - 6), 6, 12);
+        ctx.fillRect(Math.floor(b.x - 2), Math.floor(b.y - 8), 4, 6);
         ctx.fillStyle = '#ECFCCB';
-        ctx.fillRect(Math.floor(b.x - 1), Math.floor(b.y - 5), 2, 7);
+        ctx.fillRect(Math.floor(b.x - 1), Math.floor(b.y - 7), 2, 4);
       }
     }
   }

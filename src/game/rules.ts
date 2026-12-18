@@ -290,3 +290,36 @@ export function saveHighScores(entries: HighScoreEntry[]): void {
     // Ignore storage quota errors in restricted sandboxes
   }
 }
+
+export const BIOME_LANDMARK_CYCLE = 5; // 1 landmark + 4 ambient filler tiles = 20% landmark density
+export const BIOME_LANDMARK_PHASE = 2; // Opens each stage with clean ambient filler before Landmark #1
+
+export interface BiomeTileSlot {
+  isLandmark: boolean;
+  landmarkIndex: number;
+  flipX: boolean;
+}
+
+/**
+ * Deterministic 20%-landmark / 80%-filler pacing selector for scrolling stage backgrounds.
+ * Ensures every 5-tile cycle places exactly 1 high-detail GDD landmark and 4 ambient filler
+ * tiles (yielding 2-3 landmark appearances over a full stage) while varying filler orientation.
+ */
+export function resolveBiomeTileSlot(worldIdx: number, landmarkCount: number): BiomeTileSlot {
+  const posInCycle = ((worldIdx % BIOME_LANDMARK_CYCLE) + BIOME_LANDMARK_CYCLE) % BIOME_LANDMARK_CYCLE;
+  const isLandmark = worldIdx >= 0 && posInCycle === BIOME_LANDMARK_PHASE;
+  const safeCount = Math.max(1, landmarkCount);
+  const cycleNum = Math.floor(worldIdx / BIOME_LANDMARK_CYCLE);
+
+  if (isLandmark) {
+    const landmarkIndex = ((cycleNum % safeCount) + safeCount) % safeCount;
+    // Mirror single-tile space landmarks on alternate repeats for extra visual variety
+    const flipX = safeCount === 1 && Math.abs(cycleNum) % 2 === 1;
+    return { isLandmark: true, landmarkIndex, flipX };
+  }
+
+  // Alternate horizontal mirroring across filler tiles so open terrain feels organic and varied
+  const flipX = ((worldIdx % 2) + 2) % 2 === 1;
+  return { isLandmark: false, landmarkIndex: 0, flipX };
+}
+
