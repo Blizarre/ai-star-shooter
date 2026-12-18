@@ -1,0 +1,6 @@
+{
+  "name": "STAR-X 7",
+  "description": "A classic 16-bit arcade vertical shoot-'em-up across five stages—from emerald jungle and floating ocean cities to asteroid fields and deep space—featuring multi-phase bosses, chiptune music, and a between-stage Scrap Hangar upgrade shop.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
