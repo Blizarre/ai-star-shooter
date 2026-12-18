@@ -27,6 +27,20 @@ export interface SpriteAtlas {
   asteroidSmall: HTMLCanvasElement;
   scrapSmall: HTMLCanvasElement;
   scrapLarge: HTMLCanvasElement;
+  scrapSmallFrames: HTMLCanvasElement[];
+  scrapLargeFrames: HTMLCanvasElement[];
+  pickupPower: HTMLCanvasElement;
+  pickupShield: HTMLCanvasElement;
+  pickupMagnet: HTMLCanvasElement;
+  bulletVulcan: HTMLCanvasElement;
+  bulletPlasma: HTMLCanvasElement;
+  bulletMissile: HTMLCanvasElement;
+  bulletWave: HTMLCanvasElement;
+  enemyBulletMagenta: HTMLCanvasElement;
+  enemyBulletCyan: HTMLCanvasElement;
+  shadowOval: HTMLCanvasElement;
+  hitFlashCircle: HTMLCanvasElement;
+  playerShield: HTMLCanvasElement;
   hiveDrone: HTMLCanvasElement;
 }
 
@@ -548,6 +562,161 @@ const HIVE_DRONE = [
   '...KKKK...',
 ];
 
+function buildRotatedFrames(src: HTMLCanvasElement, count = 8): HTMLCanvasElement[] {
+  const pad = Math.ceil(Math.hypot(src.width, src.height)) + 2;
+  const frames: HTMLCanvasElement[] = [];
+  for (let i = 0; i < count; i++) {
+    const [c, ctx] = createCanvas(pad, pad);
+    ctx.save();
+    ctx.translate(pad / 2, pad / 2);
+    ctx.rotate((i / count) * Math.PI * 2);
+    ctx.drawImage(src, -src.width / 2, -src.height / 2);
+    ctx.restore();
+    frames.push(c);
+  }
+  return frames;
+}
+
+function buildPickupToken(color: string, letter: string): HTMLCanvasElement {
+  const [c, ctx] = createCanvas(30, 30);
+  const cx = 15;
+  const cy = 15;
+  ctx.fillStyle = '#090D1C';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.font = 'bold 10px "Press Start 2P", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = color;
+  ctx.fillText(letter, cx + 0.5, cy + 1);
+  return c;
+}
+
+function buildBulletVulcan(): HTMLCanvasElement {
+  const [c, ctx] = createCanvas(8, 18);
+  ctx.fillStyle = 'rgba(245, 158, 11, 0.5)';
+  ctx.fillRect(0, 0, 8, 18);
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillRect(1, 1, 6, 16);
+  ctx.fillStyle = '#FEF08A';
+  ctx.fillRect(2, 2, 4, 12);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(3, 3, 2, 7);
+  return c;
+}
+
+function buildBulletPlasma(): HTMLCanvasElement {
+  const [c, ctx] = createCanvas(12, 38);
+  ctx.fillStyle = 'rgba(6, 182, 212, 0.42)';
+  ctx.fillRect(0, 0, 12, 38);
+  ctx.fillStyle = '#22D3EE';
+  ctx.fillRect(3, 2, 6, 34);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(4, 4, 4, 28);
+  return c;
+}
+
+function buildBulletMissile(): HTMLCanvasElement {
+  const [c, ctx] = createCanvas(8, 24);
+  ctx.fillStyle = 'rgba(132, 204, 22, 0.45)';
+  ctx.fillRect(2, 14, 4, 10);
+  ctx.fillStyle = '#64748B';
+  ctx.fillRect(1, 4, 6, 10);
+  ctx.fillStyle = '#84CC16';
+  ctx.fillRect(2, 0, 4, 6);
+  ctx.fillStyle = '#ECFCCB';
+  ctx.fillRect(3, 1, 2, 4);
+  return c;
+}
+
+function buildBulletWave(): HTMLCanvasElement {
+  // Normalized crescent sprite scaled smoothly by bullet radius at draw time
+  const size = 48;
+  const [c, ctx] = createCanvas(size, 28);
+  const cx = size / 2;
+  const cy = 24;
+  const r = 18;
+  ctx.strokeStyle = 'rgba(217, 70, 239, 0.45)';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, Math.PI * 1.14, Math.PI * 1.86);
+  ctx.stroke();
+  ctx.strokeStyle = '#E879F9';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  return c;
+}
+
+function buildEnemyBulletOrb(color: string): HTMLCanvasElement {
+  const size = 20;
+  const [c, ctx] = createCanvas(size, size);
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = 6;
+  ctx.fillStyle = '#1E0628';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r + 1.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.48, 0, Math.PI * 2);
+  ctx.fill();
+  return c;
+}
+
+function buildShadowOval(): HTMLCanvasElement {
+  const [c, ctx] = createCanvas(48, 36);
+  ctx.fillStyle = 'rgba(4, 10, 20, 0.36)';
+  ctx.beginPath();
+  ctx.ellipse(24, 18, 22, 16, 0, 0, Math.PI * 2);
+  ctx.fill();
+  return c;
+}
+
+function buildHitFlashCircle(): HTMLCanvasElement {
+  const [c, ctx] = createCanvas(40, 40);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.beginPath();
+  ctx.arc(20, 20, 18, 0, Math.PI * 2);
+  ctx.fill();
+  return c;
+}
+
+function buildPlayerShield(): HTMLCanvasElement {
+  const size = 70;
+  const cx = 35;
+  const cy = 35;
+  const [c, ctx] = createCanvas(size, size);
+  ctx.fillStyle = 'rgba(14, 165, 233, 0.14)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 32, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 32, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(224, 242, 254, 0.72)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 28, Math.PI * 1.05, Math.PI * 1.48);
+  ctx.stroke();
+  return c;
+}
+
 let cachedAtlas: SpriteAtlas | null = null;
 
 export function getSpriteAtlas(): SpriteAtlas {
@@ -569,6 +738,9 @@ export function getSpriteAtlas(): SpriteAtlas {
     missiles: makeWeaponFrames('missiles'),
   };
 
+  const scrapSmall = makePixelCanvas(SCRAP_SMALL, SCRAP_PALETTE, 2);
+  const scrapLarge = makePixelCanvas(SCRAP_LARGE, SCRAP_PALETTE, 2);
+
   cachedAtlas = {
     playerCenter: playerByWeapon.vulcan.center,
     playerLeft: playerByWeapon.vulcan.left,
@@ -587,8 +759,22 @@ export function getSpriteAtlas(): SpriteAtlas {
     freighter: makePixelCanvas(FREIGHTER_GRID, FREIGHTER_PALETTE, 2),
     asteroidLarge: makePixelCanvas(ASTEROID_LARGE, ASTEROID_PALETTE, 3),
     asteroidSmall: makePixelCanvas(ASTEROID_SMALL, ASTEROID_PALETTE, 2),
-    scrapSmall: makePixelCanvas(SCRAP_SMALL, SCRAP_PALETTE, 2),
-    scrapLarge: makePixelCanvas(SCRAP_LARGE, SCRAP_PALETTE, 2),
+    scrapSmall,
+    scrapLarge,
+    scrapSmallFrames: buildRotatedFrames(scrapSmall, 8),
+    scrapLargeFrames: buildRotatedFrames(scrapLarge, 8),
+    pickupPower: buildPickupToken('#FACC15', 'P'),
+    pickupShield: buildPickupToken('#38BDF8', 'S'),
+    pickupMagnet: buildPickupToken('#E879F9', 'M'),
+    bulletVulcan: buildBulletVulcan(),
+    bulletPlasma: buildBulletPlasma(),
+    bulletMissile: buildBulletMissile(),
+    bulletWave: buildBulletWave(),
+    enemyBulletMagenta: buildEnemyBulletOrb('#E879F9'),
+    enemyBulletCyan: buildEnemyBulletOrb('#38BDF8'),
+    shadowOval: buildShadowOval(),
+    hitFlashCircle: buildHitFlashCircle(),
+    playerShield: buildPlayerShield(),
     hiveDrone: makePixelCanvas(HIVE_DRONE, HIVE_DRONE_PALETTE, 2),
   };
   return cachedAtlas;

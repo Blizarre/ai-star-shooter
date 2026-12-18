@@ -1,4 +1,4 @@
-import { getArtAssets } from './artAssets';
+import { getArtAssets, preloadBiomeAssets } from './artAssets';
 import { ChiptuneAudio } from './audio';
 import { renderBiomeBackground } from './backgrounds';
 import {
@@ -15,10 +15,16 @@ import {
   computeStageClearBonus,
   createInitialUpgrades,
   cycleWeapon,
+  ENEMY_VULNERABLE_TOP_Y,
   getComboMultiplier,
   getNextStageInfo,
+  getStageBossBaseHp,
   getStageConfig,
+  getStageEnemyHpScale,
+  getWeaponTuning,
+  isEnemyOnScreenTargetable,
   loadHighScores,
+  MISSILE_LOCK_TOP_Y,
   pointToSegmentDistSq,
 } from './rules';
 import { getBossSprites, type BossSpriteSet } from './bossSprites';
@@ -47,7 +53,8 @@ interface Bullet {
   life: number;
   age: number;
   phase: number;
-  hitIds: Set<number>;
+  hitIds: Set<number> | null;
+  targetId: number | null;
 }
 
 interface EnemyBullet {
@@ -191,6 +198,18 @@ export interface EngineCallbacks {
 
 const PARTICLE_POOL_SIZE = 280;
 const FLOAT_TEXT_POOL_SIZE = 32;
+const PARTICLE_ALPHA_BANDS = [1.0, 0.72, 0.45, 0.22] as const;
+const VULCAN_ANGLES_L2 = [-0.14, 0, 0.14] as const;
+const VULCAN_ANGLES_L3 = [-0.24, -0.11, 0, 0.11, 0.24] as const;
+const VULCAN_ANGLES_L4 = [-0.32, -0.2, -0.09, 0, 0.09, 0.2, 0.32] as const;
+
+function swapRemove<T>(arr: T[], idx: number): void {
+  const last = arr.length - 1;
+  if (idx !== last) {
+    arr[idx] = arr[last];
+  }
+  arr.pop();
+}
 
 export class StarXEngine {
   private canvas: HTMLCanvasElement;
@@ -246,6 +265,8 @@ export class StarXEngine {
   private fireCooldown = 0;
   private wingmanCooldowns = [0, 0];
   private wingmanAngles = [0, Math.PI];
+  private wingmanPosX = [0, 0];
+  private wingmanPosY = [0, 0];
 
   private autoFire = true;
   private keys = new Set<string>();
@@ -255,7 +276,9 @@ export class StarXEngine {
 
   private nextEntityId = 1;
   private playerBullets: Bullet[] = [];
+  private playerBulletPool: Bullet[] = [];
   private enemyBullets: EnemyBullet[] = [];
+  private enemyBulletPool: EnemyBullet[] = [];
   private enemies: Enemy[] = [];
   private pickups: Pickup[] = [];
   private boss: Boss | null = null;
@@ -272,7 +295,9 @@ export class StarXEngine {
     life: 0,
     maxLife: 1,
   }));
+  private activeParticleCount = 0;
   private particleCursor = 0;
+  private particleBuckets: number[][] = [[], [], [], []];
 
   private floatTexts: FloatingText[] = Array.from({ length: FLOAT_TEXT_POOL_SIZE }, () => ({
     active: false,
@@ -283,14 +308,22 @@ export class StarXEngine {
     life: 0,
     maxLife: 1,
   }));
+  private activeFloatTextCount = 0;
   private floatTextCursor = 0;
 
-  private lastHudPushTime = 0;
+  private missileTargetCache: Array<{ id: number; x: number; y: number }> = [];
+  private missileTargetCacheValid = false;
+  private tetherPtsX = new Float32Array(10);
+  private tetherPtsY = new Float32Array(10);
+  private enemySpriteByKind: Record<EnemyKind, HTMLCanvasElement>;
+
+  private upgradesVersion = 0;
+  private lastHudPushTime = -1;
   private hudDirty = true;
 
   constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks) {
     this.canvas = canvas;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d');
     if (!ctx) {
       throw new Error('Could not initialize 2D canvas context');
     }
@@ -298,7 +331,21 @@ export class StarXEngine {
     this.ctx.imageSmoothingEnabled = false;
     this.atlas = getSpriteAtlas();
     this.bossSprites = getBossSprites();
-    getArtAssets(); // Start preloading GDD biome & hero ship pixel-art immediately
+    this.enemySpriteByKind = {
+      scout: this.atlas.scout,
+      viper: this.atlas.viper,
+      jungleTurret: this.atlas.jungleTurretBase,
+      navalShip: this.atlas.navalShip,
+      waterPylon: this.atlas.waterPylon,
+      gunship: this.atlas.gunship,
+      escort: this.atlas.escort,
+      mineLayer: this.atlas.mineLayer,
+      freighter: this.atlas.freighter,
+      asteroidLarge: this.atlas.asteroidLarge,
+      asteroidSmall: this.atlas.asteroidSmall,
+      hiveSwarm: this.atlas.hiveDrone,
+    };
+    getArtAssets(); // Prioritize Hero Starfighter + Stage 1 Jungle art immediately
     this.audio = new ChiptuneAudio();
     this.callbacks = callbacks;
 
@@ -313,9 +360,11 @@ export class StarXEngine {
     const tick = (now: number) => {
       const rawDt = (now - this.lastTimestamp) / 1000;
       this.lastTimestamp = now;
-      const dt = Math.min(Math.max(rawDt, 0), 0.05);
-      this.update(dt);
-      this.render();
+      if (this.phase !== 'paused') {
+        const dt = Math.min(Math.max(rawDt, 0), 0.05);
+        this.update(dt);
+        this.render();
+      }
       this.rafId = window.requestAnimationFrame(tick);
     };
     this.rafId = window.requestAnimationFrame(tick);
@@ -358,6 +407,7 @@ export class StarXEngine {
     this.weaponUsage = { vulcan: 1, plasma: 0, wave: 0, missiles: 0 };
     this.lastClearBonus = null;
     this.upgrades = createInitialUpgrades(this.difficulty);
+    this.upgradesVersion++;
 
     const scores = loadHighScores();
     this.highScore = scores.length > 0 ? scores[0].score : 0;
@@ -384,18 +434,22 @@ export class StarXEngine {
 
     // Restore Aegis Shield between stages
     this.upgrades.shield = this.upgrades.shieldTier;
+    this.upgradesVersion++;
     this.playerX = PLAYFIELD_WIDTH / 2;
     this.playerY = PLAYFIELD_HEIGHT - 88;
     this.playerBank = 0;
     this.playerInvuln = 1.6;
-    this.playerBullets = [];
-    this.enemyBullets = [];
+    this.clearPlayerBullets();
+    this.clearEnemyBullets();
     this.enemies = [];
     this.pickups = [];
     this.boss = null;
     this.empWave.active = false;
+    this.activeParticleCount = 0;
+    this.activeFloatTextCount = 0;
     this.keys.clear();
 
+    preloadBiomeAssets(stageCfg.biome);
     this.audio.setPaused(false);
     this.audio.setOverdrive(false);
     this.audio.playBiomeTrack(stageCfg.biome);
@@ -444,6 +498,7 @@ export class StarXEngine {
     const res = applyShopPurchase(item, this.upgrades, this.scrap);
     if (!res.purchased) return false;
     this.upgrades = res.nextState;
+    this.upgradesVersion++;
     this.scrap = res.nextScrap;
     this.audio.sfxShopBuy();
     this.pushHud(true);
@@ -453,6 +508,7 @@ export class StarXEngine {
   public selectWeapon(weapon: WeaponId): void {
     if (this.upgrades.weapons[weapon] <= 0) return;
     this.upgrades.activeWeapon = weapon;
+    this.upgradesVersion++;
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -461,6 +517,7 @@ export class StarXEngine {
     const next = cycleWeapon(this.upgrades.weapons, this.upgrades.activeWeapon, dir);
     if (next !== this.upgrades.activeWeapon) {
       this.upgrades.activeWeapon = next;
+      this.upgradesVersion++;
       this.hudDirty = true;
       this.pushHud(true);
     }
@@ -471,6 +528,7 @@ export class StarXEngine {
     if (this.upgrades.empBombs <= 0 || this.empWave.active) return;
     this.audio.unlock();
     this.upgrades.empBombs--;
+    this.upgradesVersion++;
     this.empWave = {
       active: true,
       x: this.playerX,
@@ -537,8 +595,8 @@ export class StarXEngine {
     this.keys.clear();
     this.pointerActive = false;
     this.enemies = [];
-    this.enemyBullets = [];
-    this.playerBullets = [];
+    this.clearEnemyBullets();
+    this.clearPlayerBullets();
     this.pickups = [];
     this.boss = null;
     this.stageNumber = 1;
@@ -552,6 +610,13 @@ export class StarXEngine {
     const muted = this.audio.toggleMute();
     this.pushHud(true);
     return muted;
+  }
+
+  public toggleMusicMute(): boolean {
+    this.audio.unlock();
+    const musicMuted = this.audio.toggleMusicMute();
+    this.pushHud(true);
+    return musicMuted;
   }
 
   public toggleAutoFire(): boolean {
@@ -616,6 +681,10 @@ export class StarXEngine {
 
   public getUpgrades(): UpgradeState {
     return this.upgrades;
+  }
+
+  public getUpgradesVersion(): number {
+    return this.upgradesVersion;
   }
 
   private syncBodyState(): void {
@@ -715,7 +784,9 @@ export class StarXEngine {
     this.updateEnemyBullets(dt);
     this.updatePickups(dt);
 
-    if (this.hudDirty || this.time - this.lastHudPushTime > 0.14) {
+    // Strictly throttle routine HUD updates to <= 10Hz so React never re-renders at 60Hz during heavy combat
+    const hudElapsed = this.time - this.lastHudPushTime;
+    if (hudElapsed >= 0.1 && (this.hudDirty || hudElapsed >= 0.2)) {
       this.pushHud(false);
     }
   }
@@ -756,12 +827,16 @@ export class StarXEngine {
       this.spawnParticles(this.playerX + 5, this.playerY + 25, color, 1, 28);
     }
 
-    // Wingman shield reboot cooldowns
+    // Wingman shield reboot cooldowns & cached frame positions (zero per-bullet allocation!)
+    const t5 = this.time * 5;
     for (let i = 0; i < 2; i++) {
       if (this.wingmanCooldowns[i] > 0) {
         this.wingmanCooldowns[i] = Math.max(0, this.wingmanCooldowns[i] - dt);
       }
       this.wingmanAngles[i] += dt * 3.2;
+      const side = i === 0 ? -1 : 1;
+      this.wingmanPosX[i] = this.playerX + side * 38;
+      this.wingmanPosY[i] = this.playerY + 8 + Math.sin(t5 + i * Math.PI) * 3;
     }
 
     // Shooting
@@ -777,95 +852,129 @@ export class StarXEngine {
     const weapon = this.upgrades.activeWeapon;
     const baseLv = Math.max(1, this.upgrades.weapons[weapon]);
     const lv = Math.min(4, baseLv + (this.powerSurgeTimer > 0 ? 1 : 0));
-    const odSpeed = this.overdriveTimer > 0 ? 0.72 : 1.0;
+    const odSpeed = this.overdriveTimer > 0 ? 0.78 : 1.0;
+    const tuning = getWeaponTuning(weapon, lv);
 
     this.weaponUsage[weapon] = (this.weaponUsage[weapon] || 0) + 1;
     this.audio.sfxShoot(weapon);
+    this.fireCooldown = tuning.cooldown * odSpeed;
 
     if (weapon === 'vulcan') {
-      this.fireCooldown = (lv >= 3 ? 0.11 : 0.13) * odSpeed;
-      const speed = 590;
-      const dmg = 11 + lv * 2.5;
+      const speed = tuning.speed;
+      const dmg = tuning.damage;
       if (lv === 1) {
-        this.addPlayerBullet(this.playerX - 7, this.playerY - 14, 0, -speed, dmg, 4, 'vulcan', 0);
-        this.addPlayerBullet(this.playerX + 7, this.playerY - 14, 0, -speed, dmg, 4, 'vulcan', 0);
-      } else if (lv === 2) {
-        [-0.14, 0, 0.14].forEach((ang) => {
-          this.addPlayerBullet(this.playerX, this.playerY - 16, Math.sin(ang) * speed, -Math.cos(ang) * speed, dmg, 4, 'vulcan', 0);
-        });
-      } else if (lv === 3) {
-        [-0.24, -0.11, 0, 0.11, 0.24].forEach((ang) => {
-          this.addPlayerBullet(this.playerX, this.playerY - 16, Math.sin(ang) * speed, -Math.cos(ang) * speed, dmg, 4.5, 'vulcan', 0);
-        });
+        this.addPlayerBullet(this.playerX - 7, this.playerY - 14, 0, -speed, dmg, tuning.radius, 'vulcan', 0);
+        this.addPlayerBullet(this.playerX + 7, this.playerY - 14, 0, -speed, dmg, tuning.radius, 'vulcan', 0);
       } else {
-        [-0.32, -0.2, -0.09, 0, 0.09, 0.2, 0.32].forEach((ang) => {
-          this.addPlayerBullet(this.playerX, this.playerY - 16, Math.sin(ang) * speed, -Math.cos(ang) * speed, dmg, 4.5, 'vulcan', 0);
-        });
+        const angles = lv === 2 ? VULCAN_ANGLES_L2 : lv === 3 ? VULCAN_ANGLES_L3 : VULCAN_ANGLES_L4;
+        for (let i = 0; i < angles.length; i++) {
+          const ang = angles[i];
+          this.addPlayerBullet(
+            this.playerX,
+            this.playerY - 16,
+            Math.sin(ang) * speed,
+            -Math.cos(ang) * speed,
+            dmg,
+            tuning.radius,
+            'vulcan',
+            0
+          );
+        }
       }
     } else if (weapon === 'plasma') {
-      this.fireCooldown = (lv >= 3 ? 0.14 : 0.16) * odSpeed;
-      const speed = 760;
-      const dmg = 18 + lv * 5;
-      const pierce = lv >= 2 ? 2 : 1;
+      // Narrow, focused piercing rail-lance lane
+      const speed = tuning.speed;
+      const dmg = tuning.damage;
+      const pierce = tuning.pierce;
       if (lv === 1) {
-        this.addPlayerBullet(this.playerX, this.playerY - 18, 0, -speed, dmg * 1.15, 5, 'plasma', pierce);
+        this.addPlayerBullet(this.playerX, this.playerY - 18, 0, -speed, dmg, tuning.radius, 'plasma', pierce);
       } else if (lv === 2) {
-        this.addPlayerBullet(this.playerX - 10, this.playerY - 16, 0, -speed, dmg, 5, 'plasma', pierce);
-        this.addPlayerBullet(this.playerX + 10, this.playerY - 16, 0, -speed, dmg, 5, 'plasma', pierce);
+        this.addPlayerBullet(this.playerX - 7, this.playerY - 16, 0, -speed, dmg, tuning.radius, 'plasma', pierce);
+        this.addPlayerBullet(this.playerX + 7, this.playerY - 16, 0, -speed, dmg, tuning.radius, 'plasma', pierce);
       } else if (lv === 3) {
-        this.addPlayerBullet(this.playerX - 12, this.playerY - 14, 0, -speed, dmg * 1.15, 6, 'plasma', 3);
-        this.addPlayerBullet(this.playerX + 12, this.playerY - 14, 0, -speed, dmg * 1.15, 6, 'plasma', 3);
+        this.addPlayerBullet(this.playerX - 8, this.playerY - 14, 0, -speed, dmg, tuning.radius, 'plasma', pierce);
+        this.addPlayerBullet(this.playerX + 8, this.playerY - 14, 0, -speed, dmg, tuning.radius, 'plasma', pierce);
       } else {
-        this.addPlayerBullet(this.playerX - 15, this.playerY - 12, 0, -speed, dmg * 1.1, 6, 'plasma', 4);
-        this.addPlayerBullet(this.playerX, this.playerY - 20, 0, -speed, dmg * 1.25, 7, 'plasma', 4);
-        this.addPlayerBullet(this.playerX + 15, this.playerY - 12, 0, -speed, dmg * 1.1, 6, 'plasma', 4);
+        this.addPlayerBullet(this.playerX - 10, this.playerY - 12, 0, -speed, dmg, tuning.radius, 'plasma', pierce);
+        this.addPlayerBullet(this.playerX, this.playerY - 20, 0, -speed, dmg, tuning.radius, 'plasma', pierce);
+        this.addPlayerBullet(this.playerX + 10, this.playerY - 12, 0, -speed, dmg, tuning.radius, 'plasma', pierce);
       }
     } else if (weapon === 'wave') {
-      this.fireCooldown = 0.2 * odSpeed;
-      const speed = 470;
-      const dmg = 17 + lv * 5;
-      const radius = 13 + lv * 4;
-      const pierce = lv >= 3 ? 2 : 1;
+      const speed = tuning.speed;
+      const dmg = tuning.damage;
+      const sideDmg = tuning.sideDamage;
+      const radius = tuning.radius;
+      const pierce = tuning.pierce;
       this.addPlayerBullet(this.playerX, this.playerY - 16, 0, -speed, dmg, radius, 'wave', pierce);
       if (lv >= 2) {
-        this.addPlayerBullet(this.playerX - 14, this.playerY - 10, -48, -speed * 0.94, dmg * 0.72, radius * 0.75, 'wave', pierce);
-        this.addPlayerBullet(this.playerX + 14, this.playerY - 10, 48, -speed * 0.94, dmg * 0.72, radius * 0.75, 'wave', pierce);
+        this.addPlayerBullet(this.playerX - 14, this.playerY - 10, -48, -speed * 0.94, sideDmg, radius * 0.72, 'wave', pierce);
+        this.addPlayerBullet(this.playerX + 14, this.playerY - 10, 48, -speed * 0.94, sideDmg, radius * 0.72, 'wave', pierce);
       }
     } else {
-      // Homing missiles
-      this.fireCooldown = (lv >= 3 ? 0.22 : 0.26) * odSpeed;
-      const count = lv === 1 ? 2 : lv === 2 ? 4 : lv === 3 ? 6 : 8;
-      const dmg = 13 + lv * 3;
+      // Homing Missiles: distribute salvo across distinct on-screen targets instead of dogpiling one
+      const count = tuning.projectiles;
+      const dmg = tuning.damage;
+      const candidates = this.getOnScreenMissileTargets();
       for (let i = 0; i < count; i++) {
         const spread = ((i / Math.max(1, count - 1)) - 0.5) * 1.4;
+        const assignedTargetId = candidates.length > 0 ? candidates[i % candidates.length].id : null;
         this.addPlayerBullet(
           this.playerX + Math.sin(spread) * 16,
           this.playerY - 10,
-          Math.sin(spread) * 180,
-          -260,
+          Math.sin(spread) * 175,
+          -235,
           dmg,
-          5,
+          tuning.radius,
           'missiles',
-          0
+          0,
+          assignedTargetId
         );
       }
     }
 
-    // Wingman drone mirroring shots!
+    // Wingman drone mirroring shots with balanced supplementary firepower
     for (let w = 0; w < this.upgrades.wingmen; w++) {
       if (this.wingmanCooldowns[w] > 0) continue;
-      const pos = this.getWingmanPos(w);
-      this.addPlayerBullet(pos.x, pos.y - 10, 0, -580, 10 + lv * 1.5, 3.5, weapon, weapon === 'plasma' ? 1 : 0);
+      this.addPlayerBullet(
+        this.wingmanPosX[w],
+        this.wingmanPosY[w] - 10,
+        0,
+        -560,
+        6 + lv * 1.0,
+        3.5,
+        weapon === 'missiles' ? 'vulcan' : weapon,
+        weapon === 'plasma' ? 1 : 0
+      );
     }
   }
 
-  private getWingmanPos(index: number): { x: number; y: number } {
-    const side = index === 0 ? -1 : 1;
-    const bob = Math.sin(this.time * 5 + index * Math.PI) * 3;
-    return {
-      x: this.playerX + side * 38,
-      y: this.playerY + 8 + bob,
-    };
+  private releasePlayerBulletAt(idx: number): void {
+    const b = this.playerBullets[idx];
+    swapRemove(this.playerBullets, idx);
+    if (b.hitIds !== null) b.hitIds.clear();
+    if (this.playerBulletPool.length < 180) {
+      this.playerBulletPool.push(b);
+    }
+  }
+
+  private clearPlayerBullets(): void {
+    for (let i = this.playerBullets.length - 1; i >= 0; i--) {
+      this.releasePlayerBulletAt(i);
+    }
+  }
+
+  private releaseEnemyBulletAt(idx: number): void {
+    const b = this.enemyBullets[idx];
+    swapRemove(this.enemyBullets, idx);
+    if (this.enemyBulletPool.length < 220) {
+      this.enemyBulletPool.push(b);
+    }
+  }
+
+  private clearEnemyBullets(): void {
+    for (let i = this.enemyBullets.length - 1; i >= 0; i--) {
+      this.releaseEnemyBulletAt(i);
+    }
   }
 
   private addPlayerBullet(
@@ -876,8 +985,33 @@ export class StarXEngine {
     damage: number,
     radius: number,
     weapon: WeaponId,
-    pierce: number
+    pierce: number,
+    targetId: number | null = null
   ): void {
+    const pooled = this.playerBulletPool.pop();
+    if (pooled) {
+      pooled.x = x;
+      pooled.y = y;
+      pooled.vx = vx;
+      pooled.vy = vy;
+      pooled.damage = damage;
+      pooled.radius = radius;
+      pooled.weapon = weapon;
+      pooled.pierce = pierce;
+      pooled.life = 2.2;
+      pooled.age = 0;
+      pooled.phase = Math.random() * Math.PI * 2;
+      if (pierce > 0) {
+        if (pooled.hitIds === null) pooled.hitIds = new Set<number>();
+        else pooled.hitIds.clear();
+      } else if (pooled.hitIds !== null) {
+        pooled.hitIds.clear();
+      }
+      pooled.targetId = targetId;
+      this.playerBullets.push(pooled);
+      return;
+    }
+
     this.playerBullets.push({
       x,
       y,
@@ -890,14 +1024,14 @@ export class StarXEngine {
       life: 2.2,
       age: 0,
       phase: Math.random() * Math.PI * 2,
-      hitIds: new Set<number>(),
+      hitIds: pierce > 0 ? new Set<number>() : null,
+      targetId,
     });
   }
 
   private updateStageWaves(dt: number): void {
     const stageCfg = getStageConfig(this.stageNumber);
     const diff = DIFFICULTY_CONFIGS[this.difficulty];
-    const loopScale = 1 + (this.loop - 1) * 0.25;
 
     if (this.boss) return;
 
@@ -915,40 +1049,42 @@ export class StarXEngine {
     const startDelay = this.waveNumber === 1 ? 1.1 : 0.6;
     if (this.waveTimer < startDelay) return;
 
-    const spawnsPerWave = Math.round((5 + this.waveNumber * 2) * diff.spawnRateMult);
-    const spawnInterval = Math.max(0.85, (1.9 - this.stageNumber * 0.08 - this.waveNumber * 0.12) / diff.spawnRateMult);
+    const stageExtraSpawns = this.stageNumber >= 3 ? 1 : 0;
+    const spawnsPerWave = Math.round((5 + this.waveNumber * 2 + stageExtraSpawns) * diff.spawnRateMult);
+    const spawnInterval = Math.max(0.8, (1.9 - this.stageNumber * 0.09 - this.waveNumber * 0.12) / diff.spawnRateMult);
 
     const expectedSpawns = Math.floor((this.waveTimer - startDelay) / spawnInterval) + 1;
     if (this.waveSpawnedCount < spawnsPerWave && this.waveSpawnedCount < expectedSpawns) {
-      this.spawnWaveFormation(stageCfg.biome, this.waveNumber, this.waveSpawnedCount, loopScale);
+      this.spawnWaveFormation(stageCfg.biome, this.waveNumber, this.waveSpawnedCount);
       this.waveSpawnedCount++;
     }
 
-    // Advance wave once all wave spawns are out and enemies mostly cleared (or timeout)
-    const activeAlive = this.enemies.filter((e) => e.dyingTimer <= 0).length;
-    if (
-      this.waveSpawnedCount >= spawnsPerWave &&
-      (activeAlive === 0 || this.waveTimer > startDelay + spawnsPerWave * spawnInterval + 4.5)
-    ) {
-      if (this.waveNumber < stageCfg.wavesCount) {
-        this.waveNumber++;
-        this.waveTimer = 0;
-        this.waveSpawnedCount = 0;
-        this.hudDirty = true;
-      } else {
-        // Trigger Boss Warning!
-        this.bossWarningTimer = 2.6;
-        this.audio.sfxBossWarning();
-        this.audio.playTrack('boss');
-        this.hudDirty = true;
-        this.pushHud(true);
+    // Advance wave once all wave spawns are out and enemies mostly cleared (zero-allocation count)
+    if (this.waveSpawnedCount >= spawnsPerWave) {
+      let activeAlive = 0;
+      for (let i = 0; i < this.enemies.length; i++) {
+        if (this.enemies[i].dyingTimer <= 0) activeAlive++;
+      }
+      if (activeAlive === 0 || this.waveTimer > startDelay + spawnsPerWave * spawnInterval + 4.5) {
+        if (this.waveNumber < stageCfg.wavesCount) {
+          this.waveNumber++;
+          this.waveTimer = 0;
+          this.waveSpawnedCount = 0;
+          this.hudDirty = true;
+        } else {
+          // Trigger Boss Warning!
+          this.bossWarningTimer = 2.6;
+          this.audio.sfxBossWarning();
+          this.audio.playTrack('boss');
+          this.hudDirty = true;
+          this.pushHud(true);
+        }
       }
     }
   }
 
-  private spawnWaveFormation(biome: string, wave: number, idx: number, loopScale: number): void {
-    const diff = DIFFICULTY_CONFIGS[this.difficulty];
-    const hpScale = diff.enemyHpMult * (1 + (this.stageNumber - 1) * 0.18) * loopScale;
+  private spawnWaveFormation(biome: string, wave: number, idx: number): void {
+    const hpScale = getStageEnemyHpScale(this.stageNumber, this.difficulty, this.loop);
 
     // Rare Golden Scrap Freighter once per stage on wave 2!
     if (wave === 2 && idx === 3) {
@@ -1190,9 +1326,7 @@ export class StarXEngine {
 
   private spawnBoss(bossId: BossId): void {
     const stageCfg = getStageConfig(this.stageNumber);
-    const diff = DIFFICULTY_CONFIGS[this.difficulty];
-    const loopScale = 1 + (this.loop - 1) * 0.45;
-    const baseHp = (520 + (this.stageNumber - 1) * 210) * diff.enemyHpMult * loopScale;
+    const baseHp = getStageBossBaseHp(this.stageNumber, this.difficulty, this.loop);
 
     const parts: BossPart[] = [];
     if (bossId === 'bastion') {
@@ -1689,28 +1823,32 @@ export class StarXEngine {
   }
 
   private updatePlayerBullets(dt: number): void {
+    this.missileTargetCacheValid = false;
+
     for (let i = this.playerBullets.length - 1; i >= 0; i--) {
       const b = this.playerBullets[i];
       b.age += dt;
       b.life -= dt;
 
       if (b.weapon === 'missiles') {
-        // Auto-track nearest alive enemy or boss part
-        const target = this.findNearestTarget(b.x, b.y);
+        // Track assigned on-screen target first; re-acquire nearest on-screen target if destroyed
+        const target = this.resolveMissileTarget(b.x, b.y, b.targetId);
         if (target) {
+          b.targetId = target.id;
           const desiredAngle = Math.atan2(target.y - b.y, target.x - b.x);
-          const speed = Math.min(480, Math.hypot(b.vx, b.vy) + 460 * dt);
+          const speed = Math.min(430, Math.hypot(b.vx, b.vy) + 390 * dt);
           const curAngle = Math.atan2(b.vy, b.vx);
           let diff = desiredAngle - curAngle;
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
-          const nextAngle = curAngle + Math.max(-7.5 * dt, Math.min(7.5 * dt, diff));
+          const nextAngle = curAngle + Math.max(-5.8 * dt, Math.min(5.8 * dt, diff));
           b.vx = Math.cos(nextAngle) * speed;
           b.vy = Math.sin(nextAngle) * speed;
         } else {
-          b.vy = Math.max(-480, b.vy - 360 * dt);
+          b.targetId = null;
+          b.vy = Math.max(-430, b.vy - 340 * dt);
         }
-        if (Math.random() < dt * 26) {
+        if (this.activeParticleCount < 160 && Math.random() < dt * 20) {
           this.spawnParticles(b.x, b.y + 4, '#84CC16', 1, 22);
         }
       }
@@ -1718,23 +1856,27 @@ export class StarXEngine {
       b.x += b.vx * dt;
       b.y += b.vy * dt;
 
-      if (b.life <= 0 || b.y < -40 || b.y > PLAYFIELD_HEIGHT + 40 || b.x < -40 || b.x > PLAYFIELD_WIDTH + 40) {
-        this.playerBullets.splice(i, 1);
+      // Expire shots right at the top border so they cannot spawn-camp off-screen waves
+      if (b.life <= 0 || b.y < 4 || b.y > PLAYFIELD_HEIGHT + 24 || b.x < -24 || b.x > PLAYFIELD_WIDTH + 24) {
+        this.releasePlayerBulletAt(i);
         continue;
       }
 
       let consumed = false;
 
-      // Hit enemies
+      // Hit on-screen enemies (brief entry protection until clearly inside the top border)
       for (let eIdx = 0; eIdx < this.enemies.length; eIdx++) {
         const e = this.enemies[eIdx];
-        if (e.dyingTimer > 0 || b.hitIds.has(e.id)) continue;
+        if (e.dyingTimer > 0 || (b.hitIds !== null && b.hitIds.has(e.id))) continue;
+        if (!isEnemyOnScreenTargetable(e.x, e.y, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT, ENEMY_VULNERABLE_TOP_Y)) {
+          continue;
+        }
         if (circleHit(b.x, b.y, b.radius, e.x, e.y, e.radius)) {
-          b.hitIds.add(e.id);
+          if (b.hitIds !== null) b.hitIds.add(e.id);
           // Escort directional front barrier reduces frontal vulcan damage
           const dmg = e.frontShield && b.weapon === 'vulcan' && b.y > e.y ? b.damage * 0.45 : b.damage;
           this.damageEnemy(e, dmg);
-          this.spawnParticles(b.x, b.y, b.weapon === 'plasma' ? '#38BDF8' : '#FACC15', 3, 75);
+          this.spawnParticles(b.x, b.y, b.weapon === 'plasma' ? '#38BDF8' : '#FACC15', 2, 75);
           if (b.pierce > 0) {
             b.pierce--;
           } else {
@@ -1745,28 +1887,29 @@ export class StarXEngine {
       }
 
       if (consumed) {
-        this.playerBullets.splice(i, 1);
+        this.releasePlayerBulletAt(i);
         continue;
       }
 
-      // Hit Boss parts & core
-      if (this.boss && this.boss.defeatedTimer <= 0) {
+      // Hit Boss parts & core once boss has visibly entered the playfield
+      if (this.boss && this.boss.defeatedTimer <= 0 && this.boss.y >= ENEMY_VULNERABLE_TOP_Y) {
         const boss = this.boss;
-        for (const part of boss.parts) {
-          if (!part.alive || b.hitIds.has(part.id)) continue;
+        for (let pIdx = 0; pIdx < boss.parts.length; pIdx++) {
+          const part = boss.parts[pIdx];
+          if (!part.alive || (b.hitIds !== null && b.hitIds.has(part.id))) continue;
           if (circleHit(b.x, b.y, b.radius, part.x, part.y, part.radius)) {
-            b.hitIds.add(part.id);
+            if (b.hitIds !== null) b.hitIds.add(part.id);
             part.hp -= b.damage;
             part.hitFlash = 0.06;
             this.audio.sfxHit();
-            this.spawnParticles(b.x, b.y, '#FDE047', 3, 85);
+            this.spawnParticles(b.x, b.y, '#FDE047', 2, 85);
             if (part.hp <= 0) {
               part.alive = false;
               this.stagePartsDestroyed++;
               this.hitstop = 0.045;
               this.trauma = Math.min(1, this.trauma + 0.45);
               this.audio.sfxExplosion(true);
-              this.spawnParticles(part.x, part.y, '#FB923C', 20, 175);
+              this.spawnParticles(part.x, part.y, '#FB923C', 18, 175);
               this.addScore(1500);
               this.spawnScrapShower(part.x, part.y, 110);
               this.spawnFloatingText(part.x, part.y, 'PART BROKEN!', '#FACC15');
@@ -1780,11 +1923,11 @@ export class StarXEngine {
           }
         }
 
-        if (!consumed && boss.radius > 0 && !b.hitIds.has(-999)) {
+        if (!consumed && boss.radius > 0 && (b.hitIds === null || !b.hitIds.has(-999))) {
           if (circleHit(b.x, b.y, b.radius, boss.x, boss.y, boss.radius)) {
-            b.hitIds.add(-999);
+            if (b.hitIds !== null) b.hitIds.add(-999);
             this.damageBossCore(boss, b.damage);
-            this.spawnParticles(b.x, b.y, '#38BDF8', 3, 85);
+            this.spawnParticles(b.x, b.y, '#38BDF8', 2, 85);
             if (b.pierce > 0) {
               b.pierce--;
             } else {
@@ -1794,7 +1937,7 @@ export class StarXEngine {
         }
 
         if (consumed) {
-          this.playerBullets.splice(i, 1);
+          this.releasePlayerBulletAt(i);
         }
       }
     }
@@ -1812,7 +1955,7 @@ export class StarXEngine {
 
   private triggerBossDefeat(boss: Boss): void {
     boss.defeatedTimer = 1.65;
-    this.enemyBullets = [];
+    this.clearEnemyBullets();
     this.hitstop = 0.07;
     this.trauma = 0.9;
     this.audio.sfxExplosion(true);
@@ -1844,11 +1987,12 @@ export class StarXEngine {
     // Award a small bonus scrap stipend for stage completion
     this.collectScrapValue(120 + this.stageNumber * 45);
 
-    const { completedCampaign } = getNextStageInfo(this.stageNumber, this.loop);
+    const { nextStage, completedCampaign } = getNextStageInfo(this.stageNumber, this.loop);
     if (completedCampaign) {
       this.finalizeRun('victory');
     } else {
-      // Dock in the Scrap Hangar between stages!
+      // Preload next stage's biome art cleanly while player shops in the Scrap Hangar!
+      preloadBiomeAssets(getStageConfig(nextStage).biome);
       this.phase = 'shop';
       this.keys.clear();
       this.pointerActive = false;
@@ -1874,7 +2018,7 @@ export class StarXEngine {
         e.dyingTimer -= dt;
         e.y += 28 * dt;
         if (e.dyingTimer <= 0) {
-          this.enemies.splice(i, 1);
+          swapRemove(this.enemies, i);
         }
         continue;
       }
@@ -1962,7 +2106,7 @@ export class StarXEngine {
       }
 
       if (e.y > PLAYFIELD_HEIGHT + 64 || e.x < -70 || e.x > PLAYFIELD_WIDTH + 70) {
-        this.enemies.splice(i, 1);
+        swapRemove(this.enemies, i);
       }
     }
   }
@@ -2081,31 +2225,32 @@ export class StarXEngine {
       }
 
       if (b.y < -30 || b.y > PLAYFIELD_HEIGHT + 30 || b.x < -30 || b.x > PLAYFIELD_WIDTH + 30) {
-        this.enemyBullets.splice(i, 1);
+        this.releaseEnemyBulletAt(i);
         continue;
       }
 
-      // Wingman pods can block 1 stray bullet!
+      // Wingman pods can block 1 stray bullet (using cached frame coords, zero allocations!)
       let blocked = false;
       for (let w = 0; w < this.upgrades.wingmen; w++) {
         if (this.wingmanCooldowns[w] > 0) continue;
-        const pos = this.getWingmanPos(w);
-        if (circleHit(pos.x, pos.y, 10, b.x, b.y, b.radius)) {
+        const wx = this.wingmanPosX[w];
+        const wy = this.wingmanPosY[w];
+        if (circleHit(wx, wy, 10, b.x, b.y, b.radius)) {
           this.wingmanCooldowns[w] = 4.5;
-          this.spawnParticles(pos.x, pos.y, '#22D3EE', 10, 95);
+          this.spawnParticles(wx, wy, '#22D3EE', 10, 95);
           this.audio.sfxPlayerHurt(true);
           blocked = true;
           break;
         }
       }
       if (blocked) {
-        this.enemyBullets.splice(i, 1);
+        this.releaseEnemyBulletAt(i);
         continue;
       }
 
       // Player core hitbox collision
       if (circleHit(this.playerX, this.playerY, PLAYER_CORE_HITBOX_RADIUS, b.x, b.y, b.radius * 0.72)) {
-        this.enemyBullets.splice(i, 1);
+        this.releaseEnemyBulletAt(i);
         this.hitPlayer();
       }
     }
@@ -2121,12 +2266,14 @@ export class StarXEngine {
 
     if (this.upgrades.shield > 0) {
       this.upgrades.shield--;
+      this.upgradesVersion++;
       this.playerInvuln = 1.35;
       this.audio.sfxPlayerHurt(true);
       this.spawnParticles(this.playerX, this.playerY, '#38BDF8', 18, 150);
       this.spawnFloatingText(this.playerX, this.playerY - 22, 'SHIELD HIT!', '#38BDF8');
     } else {
       this.upgrades.hull = Math.max(0, this.upgrades.hull - 1);
+      this.upgradesVersion++;
       this.stageTookHullDamage = true;
       this.playerInvuln = 1.8;
       this.audio.sfxPlayerHurt(false);
@@ -2190,6 +2337,8 @@ export class StarXEngine {
   private updatePickups(dt: number): void {
     const magnetRadius =
       (MAGNET_RADII[this.upgrades.magnetTier] || 72) * (this.magnetSurgeTimer > 0 ? 2.6 : 1);
+    const magnetRadiusSq = magnetRadius * magnetRadius;
+    const pickupDrag = Math.max(0, 1 - dt * 2.5);
 
     for (let i = this.pickups.length - 1; i >= 0; i--) {
       const p = this.pickups[i];
@@ -2198,9 +2347,10 @@ export class StarXEngine {
 
       const dx = this.playerX - p.x;
       const dy = this.playerY - p.y;
-      const dist = Math.hypot(dx, dy);
+      const distSq = dx * dx + dy * dy;
 
-      if (dist < magnetRadius && dist > 1) {
+      if (distSq < magnetRadiusSq && distSq > 1) {
+        const dist = Math.sqrt(distSq);
         const pull = 360 * (1 - dist / (magnetRadius * 1.25));
         p.vx += (dx / dist) * pull * dt * 6;
         p.vy += (dy / dist) * pull * dt * 6;
@@ -2208,19 +2358,20 @@ export class StarXEngine {
 
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vx *= Math.max(0, 1 - dt * 2.5);
+      p.vx *= pickupDrag;
 
-      if (dist < 22) {
+      if (distSq < 484) {
         if (p.kind === 'scrapSmall' || p.kind === 'scrapLarge') {
           this.collectScrapValue(p.value);
           this.audio.sfxScrap();
-          this.spawnParticles(p.x, p.y, '#FBBF24', 4, 60);
+          this.spawnParticles(p.x, p.y, '#FBBF24', 3, 60);
         } else if (p.kind === 'power') {
           this.powerSurgeTimer = 9.0;
           this.audio.sfxPowerup();
           this.spawnFloatingText(p.x, p.y, 'POWER SURGE!', '#FACC15');
         } else if (p.kind === 'shield') {
           this.upgrades.shield = Math.min(this.upgrades.shieldTier, this.upgrades.shield + 1);
+          this.upgradesVersion++;
           this.audio.sfxPowerup();
           this.spawnFloatingText(p.x, p.y, '+1 SHIELD', '#38BDF8');
         } else if (p.kind === 'magnet') {
@@ -2228,13 +2379,13 @@ export class StarXEngine {
           this.audio.sfxPowerup();
           this.spawnFloatingText(p.x, p.y, 'MEGA MAGNET!', '#E879F9');
         }
-        this.pickups.splice(i, 1);
+        swapRemove(this.pickups, i);
         this.hudDirty = true;
         continue;
       }
 
       if (p.y > PLAYFIELD_HEIGHT + 30) {
-        this.pickups.splice(i, 1);
+        swapRemove(this.pickups, i);
       }
     }
   }
@@ -2254,6 +2405,19 @@ export class StarXEngine {
   }
 
   private spawnEnemyBullet(x: number, y: number, vx: number, vy: number, radius: number): void {
+    const pooled = this.enemyBulletPool.pop();
+    if (pooled) {
+      pooled.x = x;
+      pooled.y = y;
+      pooled.vx = vx;
+      pooled.vy = vy;
+      pooled.radius = radius;
+      pooled.color = '#E879F9';
+      pooled.bouncesLeft = 0;
+      pooled.age = 0;
+      this.enemyBullets.push(pooled);
+      return;
+    }
     this.enemyBullets.push({
       x,
       y,
@@ -2296,41 +2460,91 @@ export class StarXEngine {
     });
   }
 
-  private findNearestTarget(x: number, y: number): { x: number; y: number } | null {
-    let best: { x: number; y: number } | null = null;
-    let bestDist = Infinity;
-    for (const e of this.enemies) {
+  private populateMissileTargetCache(): Array<{ id: number; x: number; y: number }> {
+    const targets = this.missileTargetCache;
+    targets.length = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
       if (e.dyingTimer > 0) continue;
-      const d = (e.x - x) ** 2 + (e.y - y) ** 2;
-      if (d < bestDist) {
-        bestDist = d;
-        best = e;
+      if (!isEnemyOnScreenTargetable(e.x, e.y, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT, MISSILE_LOCK_TOP_Y)) {
+        continue;
       }
+      targets.push({ id: e.id, x: e.x, y: e.y });
     }
-    if (this.boss && this.boss.defeatedTimer <= 0) {
-      for (const p of this.boss.parts) {
-        if (!p.alive) continue;
-        const d = (p.x - x) ** 2 + (p.y - y) ** 2;
-        if (d < bestDist) {
-          bestDist = d;
-          best = p;
-        }
+    if (this.boss && this.boss.defeatedTimer <= 0 && this.boss.y >= MISSILE_LOCK_TOP_Y) {
+      for (let i = 0; i < this.boss.parts.length; i++) {
+        const p = this.boss.parts[i];
+        if (!p.alive || p.y < MISSILE_LOCK_TOP_Y) continue;
+        targets.push({ id: p.id, x: p.x, y: p.y });
       }
       if (this.boss.radius > 0) {
-        const d = (this.boss.x - x) ** 2 + (this.boss.y - y) ** 2;
-        if (d < bestDist) {
-          bestDist = d;
-          best = this.boss;
-        }
+        targets.push({ id: -999, x: this.boss.x, y: this.boss.y });
+      }
+    }
+    this.missileTargetCacheValid = true;
+    return targets;
+  }
+
+  private getOnScreenMissileTargets(): Array<{ id: number; x: number; y: number }> {
+    const targets = this.populateMissileTargetCache();
+    // Sort closest-to-player-first once per salvo so round-robin starts with immediate threats
+    targets.sort(
+      (a, b) =>
+        (a.x - this.playerX) ** 2 +
+        (a.y - this.playerY) ** 2 -
+        ((b.x - this.playerX) ** 2 + (b.y - this.playerY) ** 2)
+    );
+    return targets;
+  }
+
+  private resolveMissileTarget(
+    x: number,
+    y: number,
+    preferredId: number | null
+  ): { id: number; x: number; y: number } | null {
+    const candidates = this.missileTargetCacheValid
+      ? this.missileTargetCache
+      : this.populateMissileTargetCache();
+    const len = candidates.length;
+    if (len === 0) return null;
+
+    if (preferredId !== null) {
+      for (let i = 0; i < len; i++) {
+        if (candidates[i].id === preferredId) return candidates[i];
+      }
+    }
+
+    let best = candidates[0];
+    let bestDist = (best.x - x) ** 2 + (best.y - y) ** 2;
+    for (let i = 1; i < len; i++) {
+      const c = candidates[i];
+      const d = (c.x - x) ** 2 + (c.y - y) ** 2;
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
       }
     }
     return best;
   }
 
   private spawnParticles(x: number, y: number, color: string, count: number, speed: number): void {
-    for (let i = 0; i < count; i++) {
-      const p = this.particles[this.particleCursor];
-      this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
+    // Gracefully scale down minor dust/sparks under intense load while keeping big explosions punchy
+    let spawnCount = count;
+    if (this.activeParticleCount > 210) {
+      if (count <= 3) return;
+      spawnCount = Math.max(4, count >> 1);
+    } else if (this.activeParticleCount > 140 && count > 4) {
+      spawnCount = Math.ceil(count * 0.7);
+    }
+
+    for (let i = 0; i < spawnCount; i++) {
+      let p: Particle;
+      if (this.activeParticleCount < PARTICLE_POOL_SIZE) {
+        p = this.particles[this.activeParticleCount++];
+      } else {
+        p = this.particles[this.particleCursor];
+        this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
+      }
       const ang = Math.random() * Math.PI * 2;
       const spd = speed * (0.35 + Math.random() * 0.75);
       p.active = true;
@@ -2338,7 +2552,7 @@ export class StarXEngine {
       p.y = y;
       p.vx = Math.cos(ang) * spd;
       p.vy = Math.sin(ang) * spd;
-      p.size = 2 + Math.floor(Math.random() * 4);
+      p.size = 2 + ((Math.random() * 4) | 0);
       p.color = color;
       p.maxLife = 0.22 + Math.random() * 0.34;
       p.life = p.maxLife;
@@ -2346,24 +2560,35 @@ export class StarXEngine {
   }
 
   private updateParticles(dt: number): void {
-    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+    let i = 0;
+    while (i < this.activeParticleCount) {
       const p = this.particles[i];
-      if (!p.active) continue;
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
+        const lastIdx = --this.activeParticleCount;
+        if (i !== lastIdx) {
+          this.particles[i] = this.particles[lastIdx];
+          this.particles[lastIdx] = p;
+        }
         continue;
       }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.vx *= 0.94;
       p.vy *= 0.94;
+      i++;
     }
   }
 
   private spawnFloatingText(x: number, y: number, text: string, color: string): void {
-    const f = this.floatTexts[this.floatTextCursor];
-    this.floatTextCursor = (this.floatTextCursor + 1) % FLOAT_TEXT_POOL_SIZE;
+    let f: FloatingText;
+    if (this.activeFloatTextCount < FLOAT_TEXT_POOL_SIZE) {
+      f = this.floatTexts[this.activeFloatTextCount++];
+    } else {
+      f = this.floatTexts[this.floatTextCursor];
+      this.floatTextCursor = (this.floatTextCursor + 1) % FLOAT_TEXT_POOL_SIZE;
+    }
     f.active = true;
     f.x = x;
     f.y = y;
@@ -2374,42 +2599,56 @@ export class StarXEngine {
   }
 
   private updateFloatTexts(dt: number): void {
-    for (let i = 0; i < FLOAT_TEXT_POOL_SIZE; i++) {
+    let i = 0;
+    while (i < this.activeFloatTextCount) {
       const f = this.floatTexts[i];
-      if (!f.active) continue;
       f.life -= dt;
       f.y -= 34 * dt;
-      if (f.life <= 0) f.active = false;
+      if (f.life <= 0) {
+        f.active = false;
+        const lastIdx = --this.activeFloatTextCount;
+        if (i !== lastIdx) {
+          this.floatTexts[i] = this.floatTexts[lastIdx];
+          this.floatTexts[lastIdx] = f;
+        }
+        continue;
+      }
+      i++;
     }
   }
 
   private render(): void {
     const ctx = this.ctx;
     ctx.imageSmoothingEnabled = false;
-    ctx.save();
 
-    // Trauma-squared screen shake
-    if (this.trauma > 0) {
+    const hasShake = this.trauma > 0;
+    if (hasShake) {
+      // Clear behind screen-shake edge offset so shifted borders never smear
+      ctx.fillStyle = '#050814';
+      ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
+      ctx.save();
       const shake = this.trauma * this.trauma * 9;
-      ctx.translate((Math.random() - 0.5) * shake * 2, (Math.random() - 0.5) * shake * 2);
+      ctx.translate(((Math.random() - 0.5) * shake * 2) | 0, ((Math.random() - 0.5) * shake * 2) | 0);
     }
 
     const stageCfg = getStageConfig(this.phase === 'title' ? 1 : this.stageNumber);
     renderBiomeBackground(ctx, stageCfg.biome, this.scrollDist, this.time);
 
     // 1. Ground/Sea targets (Jungle AA Bunkers, Armored Naval Destroyers, Water-City Pylons)
-    for (const e of this.enemies) {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
       if (e.ground) this.drawEnemy(ctx, e);
     }
 
-    // 2. Pickups (Golden Scrap Gears & Powerup Tokens)
-    for (const p of this.pickups) {
-      this.drawPickup(ctx, p);
+    // 2. Pickups (Pre-rotated Golden Scrap Gears & Powerup Tokens)
+    for (let i = 0; i < this.pickups.length; i++) {
+      this.drawPickup(ctx, this.pickups[i]);
     }
 
     // 3. Airborne enemies with altitude drop-shadows on Jungle & Sea stages
     const drawShadow = stageCfg.biome === 'jungle' || stageCfg.biome === 'sea';
-    for (const e of this.enemies) {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
       if (!e.ground) this.drawEnemy(ctx, e, drawShadow);
     }
 
@@ -2418,7 +2657,7 @@ export class StarXEngine {
       this.drawBoss(ctx, this.boss);
     }
 
-    // 5. Player bullets
+    // 5. Player bullets (pre-baked sprites)
     this.drawPlayerBullets(ctx);
 
     // 6. Hero Starfighter & Wingman Pods
@@ -2426,7 +2665,7 @@ export class StarXEngine {
       this.drawPlayer(ctx, drawShadow);
     }
 
-    // 7. Enemy projectiles (high-contrast glowing Neon Magenta with white cores!)
+    // 7. Enemy projectiles (pre-baked high-contrast Neon Magenta/Cyan orbs)
     this.drawEnemyBullets(ctx);
 
     // 8. EMP Nova Shockwave ring
@@ -2445,30 +2684,59 @@ export class StarXEngine {
       ctx.restore();
     }
 
-    // 9. Particles & Floating Arcade Popups
-    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
-      const p = this.particles[i];
-      if (!p.active) continue;
-      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-      ctx.fillStyle = p.color;
-      ctx.fillRect(Math.floor(p.x - p.size / 2), Math.floor(p.y - p.size / 2), p.size, p.size);
-    }
-    ctx.globalAlpha = 1;
+    // 9. Batched Particles (grouped into 4 alpha bands -> max 4 globalAlpha state switches/frame!)
+    if (this.activeParticleCount > 0) {
+      const buckets = this.particleBuckets;
+      buckets[0].length = 0;
+      buckets[1].length = 0;
+      buckets[2].length = 0;
+      buckets[3].length = 0;
 
-    ctx.font = 'bold 10px "Press Start 2P", monospace';
-    ctx.textAlign = 'center';
-    for (let i = 0; i < FLOAT_TEXT_POOL_SIZE; i++) {
-      const f = this.floatTexts[i];
-      if (!f.active) continue;
-      ctx.globalAlpha = Math.min(1, (f.life / f.maxLife) * 1.4);
-      ctx.fillStyle = '#060917';
-      ctx.fillText(f.text, Math.floor(f.x) + 1, Math.floor(f.y) + 1);
-      ctx.fillStyle = f.color;
-      ctx.fillText(f.text, Math.floor(f.x), Math.floor(f.y));
-    }
-    ctx.globalAlpha = 1;
+      for (let i = 0; i < this.activeParticleCount; i++) {
+        const p = this.particles[i];
+        const ratio = p.life / p.maxLife;
+        const band = ratio > 0.72 ? 0 : ratio > 0.45 ? 1 : ratio > 0.22 ? 2 : 3;
+        buckets[band].push(i);
+      }
 
-    ctx.restore();
+      for (let band = 0; band < 4; band++) {
+        const list = buckets[band];
+        if (list.length === 0) continue;
+        ctx.globalAlpha = PARTICLE_ALPHA_BANDS[band];
+        let lastColor = '';
+        for (let k = 0; k < list.length; k++) {
+          const p = this.particles[list[k]];
+          if (p.color !== lastColor) {
+            ctx.fillStyle = p.color;
+            lastColor = p.color;
+          }
+          const half = p.size >> 1;
+          ctx.fillRect((p.x - half) | 0, (p.y - half) | 0, p.size, p.size);
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // 10. Floating Arcade Popups (skip font lookup completely when idle)
+    if (this.activeFloatTextCount > 0) {
+      ctx.font = 'bold 10px "Press Start 2P", monospace';
+      ctx.textAlign = 'center';
+      for (let i = 0; i < this.activeFloatTextCount; i++) {
+        const f = this.floatTexts[i];
+        ctx.globalAlpha = Math.min(1, (f.life / f.maxLife) * 1.4);
+        const fx = f.x | 0;
+        const fy = f.y | 0;
+        ctx.fillStyle = '#060917';
+        ctx.fillText(f.text, fx + 1, fy + 1);
+        ctx.fillStyle = f.color;
+        ctx.fillText(f.text, fx, fy);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    if (hasShake) {
+      ctx.restore();
+    }
   }
 
   private drawPlayer(ctx: CanvasRenderingContext2D, drawShadow: boolean): void {
@@ -2489,10 +2757,7 @@ export class StarXEngine {
           : frames.center;
 
     if (drawShadow) {
-      ctx.fillStyle = 'rgba(4, 10, 20, 0.42)';
-      ctx.beginPath();
-      ctx.ellipse(this.playerX + 14, this.playerY + 18, 22, 16, 0, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.drawImage(this.atlas.shadowOval, (this.playerX - 10) | 0, (this.playerY) | 0);
     }
 
     // Overdrive golden aura
@@ -2516,40 +2781,25 @@ export class StarXEngine {
 
     ctx.drawImage(
       sprite,
-      Math.floor(this.playerX - sprite.width / 2),
-      Math.floor(this.playerY - sprite.height / 2)
+      (this.playerX - (sprite.width >> 1)) | 0,
+      (this.playerY - (sprite.height >> 1)) | 0
     );
 
-    // Glowing Aegis Energy Shield Sphere with top-left specular crescent (matches hero_ship_sheet!)
+    // Pre-baked glowing Aegis Energy Shield Sphere (1 blit instead of 3 vector arcs!)
     if (this.upgrades.shield > 0 && this.phase === 'playing') {
-      ctx.fillStyle = 'rgba(14, 165, 233, 0.14)';
-      ctx.beginPath();
-      ctx.arc(this.playerX, this.playerY, 32, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(this.playerX, this.playerY, 32, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(224, 242, 254, 0.72)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(this.playerX, this.playerY, 28, Math.PI * 1.05, Math.PI * 1.48);
-      ctx.stroke();
+      const sh = this.atlas.playerShield;
+      ctx.drawImage(sh, (this.playerX - (sh.width >> 1)) | 0, (this.playerY - (sh.height >> 1)) | 0);
     }
 
-    // Wingman drones
+    // Wingman drones (using cached frame coords)
+    const wm = this.atlas.wingman;
+    const wmHalfW = wm.width >> 1;
+    const wmHalfH = wm.height >> 1;
     for (let w = 0; w < this.upgrades.wingmen; w++) {
-      const pos = this.getWingmanPos(w);
-      ctx.globalAlpha = this.wingmanCooldowns[w] > 0 ? 0.3 : 1;
-      ctx.drawImage(
-        this.atlas.wingman,
-        Math.floor(pos.x - this.atlas.wingman.width / 2),
-        Math.floor(pos.y - this.atlas.wingman.height / 2)
-      );
-      ctx.globalAlpha = 1;
+      const dimmed = this.wingmanCooldowns[w] > 0;
+      if (dimmed) ctx.globalAlpha = 0.3;
+      ctx.drawImage(wm, (this.wingmanPosX[w] - wmHalfW) | 0, (this.wingmanPosY[w] - wmHalfH) | 0);
+      if (dimmed) ctx.globalAlpha = 1;
     }
 
     // Focus mode reveals exact 6x6 forgiving core hitbox!
@@ -2566,74 +2816,80 @@ export class StarXEngine {
   }
 
   private drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, drawShadow = false): void {
-    ctx.save();
-    if (e.dyingTimer > 0) {
+    const dying = e.dyingTimer > 0;
+    if (dying) {
       ctx.globalAlpha = Math.max(0, e.dyingTimer / 0.22);
     }
 
-    if (drawShadow && e.dyingTimer <= 0) {
-      ctx.fillStyle = 'rgba(4, 10, 20, 0.34)';
-      ctx.beginPath();
-      ctx.ellipse(e.x + 10, e.y + 12, e.radius * 0.85, e.radius * 0.65, 0, 0, Math.PI * 2);
-      ctx.fill();
+    if (drawShadow && !dying) {
+      const sw = (e.radius * 1.7) | 0;
+      const sh = (e.radius * 1.3) | 0;
+      ctx.drawImage(
+        this.atlas.shadowOval,
+        (e.x + 10 - (sw >> 1)) | 0,
+        (e.y + 12 - (sh >> 1)) | 0,
+        sw,
+        sh
+      );
     }
 
     // Naval ship white pixel foam wake behind destroyer
     if (e.kind === 'navalShip') {
+      const ex = e.x | 0;
+      const ey = e.y | 0;
       ctx.fillStyle = 'rgba(224, 242, 254, 0.55)';
-      ctx.fillRect(Math.floor(e.x - 10), Math.floor(e.y - 36), 4, 18);
-      ctx.fillRect(Math.floor(e.x + 6), Math.floor(e.y - 36), 4, 18);
+      ctx.fillRect(ex - 10, ey - 36, 4, 18);
+      ctx.fillRect(ex + 6, ey - 36, 4, 18);
       ctx.fillStyle = 'rgba(186, 230, 253, 0.35)';
-      ctx.fillRect(Math.floor(e.x - 16), Math.floor(e.y - 52), 32, 16);
+      ctx.fillRect(ex - 16, ey - 52, 32, 16);
     }
 
-    let sprite: HTMLCanvasElement = this.atlas.scout;
-    if (e.kind === 'viper') sprite = this.atlas.viper;
-    else if (e.kind === 'jungleTurret') sprite = this.atlas.jungleTurretBase;
-    else if (e.kind === 'navalShip') sprite = this.atlas.navalShip;
-    else if (e.kind === 'waterPylon') sprite = this.atlas.waterPylon;
-    else if (e.kind === 'gunship') sprite = this.atlas.gunship;
-    else if (e.kind === 'escort') sprite = this.atlas.escort;
-    else if (e.kind === 'mineLayer') sprite = this.atlas.mineLayer;
-    else if (e.kind === 'freighter') sprite = this.atlas.freighter;
-    else if (e.kind === 'asteroidLarge') sprite = this.atlas.asteroidLarge;
-    else if (e.kind === 'asteroidSmall') sprite = this.atlas.asteroidSmall;
-    else if (e.kind === 'hiveSwarm') sprite = this.atlas.hiveDrone;
+    const sprite = this.enemySpriteByKind[e.kind];
 
     if (e.kind === 'asteroidLarge' || e.kind === 'asteroidSmall') {
+      ctx.save();
       ctx.translate(e.x, e.y);
       ctx.rotate(e.age * (e.kind === 'asteroidLarge' ? 0.8 : 1.7) + e.phase);
-      ctx.drawImage(sprite, -sprite.width / 2, -sprite.height / 2);
+      ctx.drawImage(sprite, -(sprite.width >> 1), -(sprite.height >> 1));
+      ctx.restore();
     } else {
-      ctx.drawImage(sprite, Math.floor(e.x - sprite.width / 2), Math.floor(e.y - sprite.height / 2));
+      ctx.drawImage(sprite, (e.x - (sprite.width >> 1)) | 0, (e.y - (sprite.height >> 1)) | 0);
       if (e.kind === 'jungleTurret') {
         ctx.save();
         ctx.translate(e.x, e.y);
         ctx.rotate(e.turretAngle - Math.PI / 2);
         const head = this.atlas.jungleTurretHead;
-        ctx.drawImage(head, -head.width / 2, -head.height / 2 + 2);
+        ctx.drawImage(head, -(head.width >> 1), -(head.height >> 1) + 2);
         ctx.restore();
       }
     }
 
-    // 1-frame white emissive hit flash
+    // 1-frame white emissive hit flash (pre-baked sprite blit!)
     if (e.hitFlash > 0) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, e.radius * 0.85, 0, Math.PI * 2);
-      ctx.fill();
+      const fd = (e.radius * 1.8) | 0;
+      ctx.drawImage(
+        this.atlas.hitFlashCircle,
+        (e.x - (fd >> 1)) | 0,
+        (e.y - (fd >> 1)) | 0,
+        fd,
+        fd
+      );
     }
 
     // Mini HP bar for armored mid-tier enemies
-    if (e.maxHp >= 45 && e.hp < e.maxHp && e.dyingTimer <= 0) {
+    if (e.maxHp >= 45 && e.hp < e.maxHp && !dying) {
       const bw = 28;
+      const bx = (e.x - 14) | 0;
+      const by = (e.y - e.radius - 8) | 0;
       ctx.fillStyle = '#090D1C';
-      ctx.fillRect(Math.floor(e.x - bw / 2), Math.floor(e.y - e.radius - 8), bw, 4);
+      ctx.fillRect(bx, by, bw, 4);
       ctx.fillStyle = '#FACC15';
-      ctx.fillRect(Math.floor(e.x - bw / 2 + 1), Math.floor(e.y - e.radius - 7), Math.floor((bw - 2) * (e.hp / e.maxHp)), 2);
+      ctx.fillRect(bx + 1, by + 1, (((bw - 2) * e.hp) / e.maxHp) | 0, 2);
     }
 
-    ctx.restore();
+    if (dying) {
+      ctx.globalAlpha = 1;
+    }
   }
 
   private drawBoss(ctx: CanvasRenderingContext2D, b: Boss): void {
@@ -2716,58 +2972,54 @@ export class StarXEngine {
         ctx.fill();
       }
     } else if (b.id === 'twins') {
-      // Stage 2 Boss: Castor & Pollux + Crackling Electric Plasma Tether
-      const alive = b.parts.filter((p) => p.alive);
-      if (alive.length === 2 && (b.tetherWarn > 0 || b.tetherActive)) {
-        const [t1, t2] = alive;
-        // Outer cyan glow arc
+      // Stage 2 Boss: Castor & Pollux + Crackling Electric Plasma Tether (zero allocations!)
+      const p0 = b.parts[0];
+      const p1 = b.parts[1];
+      if (p0 && p1 && p0.alive && p1.alive && (b.tetherWarn > 0 || b.tetherActive)) {
+        const tx = this.tetherPtsX;
+        const ty = this.tetherPtsY;
         ctx.strokeStyle = b.tetherActive ? 'rgba(34, 211, 238, 0.45)' : 'rgba(56, 189, 248, 0.38)';
         ctx.lineWidth = b.tetherActive ? 10 : 3;
         ctx.beginPath();
-        ctx.moveTo(t1.x, t1.y);
-        const pts: Array<{ x: number; y: number }> = [{ x: t1.x, y: t1.y }];
+        tx[0] = p0.x;
+        ty[0] = p0.y;
+        ctx.moveTo(p0.x, p0.y);
         for (let s = 1; s < 9; s++) {
           const frac = s / 9;
           const j = b.tetherActive ? (Math.random() - 0.5) * 16 : 0;
-          const pxPt = t1.x + (t2.x - t1.x) * frac;
-          const pyPt = t1.y + (t2.y - t1.y) * frac + j;
-          pts.push({ x: pxPt, y: pyPt });
+          const pxPt = p0.x + (p1.x - p0.x) * frac;
+          const pyPt = p0.y + (p1.y - p0.y) * frac + j;
+          tx[s] = pxPt;
+          ty[s] = pyPt;
           ctx.lineTo(pxPt, pyPt);
         }
-        pts.push({ x: t2.x, y: t2.y });
-        ctx.lineTo(t2.x, t2.y);
+        tx[9] = p1.x;
+        ty[9] = p1.y;
+        ctx.lineTo(p1.x, p1.y);
         ctx.stroke();
 
-        // White-hot inner lightning core
         if (b.tetherActive) {
           ctx.strokeStyle = '#FFFFFF';
           ctx.lineWidth = 2.5;
           ctx.beginPath();
-          pts.forEach((pt, i) => {
-            if (i === 0) ctx.moveTo(pt.x, pt.y);
-            else ctx.lineTo(pt.x, pt.y);
-          });
+          ctx.moveTo(tx[0], ty[0]);
+          for (let s = 1; s < 10; s++) {
+            ctx.lineTo(tx[s], ty[s]);
+          }
           ctx.stroke();
         }
       }
 
-      b.parts.forEach((twin, idx) => {
-        if (!twin.alive) return;
-        // Ocean altitude shadow
-        ctx.fillStyle = 'rgba(4, 14, 42, 0.34)';
-        ctx.beginPath();
-        ctx.ellipse(twin.x + 10, twin.y + 16, 22, 14, 0, 0, Math.PI * 2);
-        ctx.fill();
-
+      for (let idx = 0; idx < b.parts.length; idx++) {
+        const twin = b.parts[idx];
+        if (!twin.alive) continue;
+        ctx.drawImage(this.atlas.shadowOval, (twin.x - 14) | 0, (twin.y) | 0);
         const spr = idx === 0 ? this.bossSprites.twinCyan : this.bossSprites.twinRed;
-        ctx.drawImage(spr, Math.floor(twin.x - spr.width / 2), Math.floor(twin.y - spr.height / 2));
+        ctx.drawImage(spr, (twin.x - (spr.width >> 1)) | 0, (twin.y - (spr.height >> 1)) | 0);
         if (twin.hitFlash > 0) {
-          ctx.fillStyle = 'rgba(255,255,255,0.68)';
-          ctx.beginPath();
-          ctx.arc(twin.x, twin.y, 20, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.drawImage(this.atlas.hitFlashCircle, (twin.x - 20) | 0, (twin.y - 20) | 0, 40, 40);
         }
-      });
+      }
     } else if (b.id === 'driller') {
       // Stage 3 Boss: Core-Driller Space Leviathan
       if (b.chargeState === 'warn') {
@@ -2857,130 +3109,84 @@ export class StarXEngine {
 
       // Orbiting neon-lime shield drones
       const droneSpr = this.bossSprites.vesperaDrone;
-      for (const drone of b.parts) {
+      const droneHalfW = droneSpr.width >> 1;
+      const droneHalfH = droneSpr.height >> 1;
+      for (let i = 0; i < b.parts.length; i++) {
+        const drone = b.parts[i];
         if (!drone.alive) continue;
-        ctx.drawImage(
-          droneSpr,
-          Math.floor(drone.x - droneSpr.width / 2),
-          Math.floor(drone.y - droneSpr.height / 2)
-        );
+        ctx.drawImage(droneSpr, (drone.x - droneHalfW) | 0, (drone.y - droneHalfH) | 0);
         if (drone.hitFlash > 0) {
-          ctx.fillStyle = 'rgba(255,255,255,0.7)';
-          ctx.beginPath();
-          ctx.arc(drone.x, drone.y, 10, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.drawImage(this.atlas.hitFlashCircle, (drone.x - 10) | 0, (drone.y - 10) | 0, 20, 20);
         }
       }
     }
 
     if (b.hitFlash > 0 && b.radius > 0) {
-      ctx.fillStyle = 'rgba(255,255,255,0.42)';
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.radius * 0.9, 0, Math.PI * 2);
-      ctx.fill();
+      const fd = (b.radius * 1.8) | 0;
+      ctx.drawImage(this.atlas.hitFlashCircle, (b.x - (fd >> 1)) | 0, (b.y - (fd >> 1)) | 0, fd, fd);
     }
 
     ctx.restore();
   }
 
   private drawPlayerBullets(ctx: CanvasRenderingContext2D): void {
-    for (const b of this.playerBullets) {
+    const vulcanSpr = this.atlas.bulletVulcan;
+    const plasmaSpr = this.atlas.bulletPlasma;
+    const missileSpr = this.atlas.bulletMissile;
+    const waveSpr = this.atlas.bulletWave;
+
+    for (let i = 0; i < this.playerBullets.length; i++) {
+      const b = this.playerBullets[i];
       if (b.weapon === 'vulcan') {
-        // Tapered fiery gold-to-white spread darts matching hero_ship_sheet
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.5)';
-        ctx.fillRect(Math.floor(b.x - 4), Math.floor(b.y - 10), 8, 18);
-        ctx.fillStyle = '#F59E0B';
-        ctx.fillRect(Math.floor(b.x - 3), Math.floor(b.y - 9), 6, 16);
-        ctx.fillStyle = '#FEF08A';
-        ctx.fillRect(Math.floor(b.x - 2), Math.floor(b.y - 8), 4, 12);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(Math.floor(b.x - 1), Math.floor(b.y - 7), 2, 7);
+        ctx.drawImage(vulcanSpr, (b.x - 4) | 0, (b.y - 10) | 0);
       } else if (b.weapon === 'plasma') {
-        // Intense glowing electric-cyan rail beam
-        ctx.fillStyle = 'rgba(6, 182, 212, 0.42)';
-        ctx.fillRect(Math.floor(b.x - 6), Math.floor(b.y - 20), 12, 38);
-        ctx.fillStyle = '#22D3EE';
-        ctx.fillRect(Math.floor(b.x - 3), Math.floor(b.y - 18), 6, 34);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(Math.floor(b.x - 1.5), Math.floor(b.y - 16), 3, 28);
+        ctx.drawImage(plasmaSpr, (b.x - 6) | 0, (b.y - 20) | 0);
       } else if (b.weapon === 'wave') {
-        // Glowing neon-magenta sonic crescent wave
-        ctx.strokeStyle = 'rgba(217, 70, 239, 0.45)';
-        ctx.lineWidth = 7;
-        ctx.beginPath();
-        ctx.arc(b.x, b.y + 6, b.radius, Math.PI * 1.14, Math.PI * 1.86);
-        ctx.stroke();
-        ctx.strokeStyle = '#E879F9';
-        ctx.lineWidth = 4;
-        ctx.stroke();
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
+        const scale = b.radius / 18;
+        const w = (waveSpr.width * scale) | 0;
+        const h = (waveSpr.height * scale) | 0;
+        ctx.drawImage(waveSpr, (b.x - (w >> 1)) | 0, (b.y + 6 - h + (4 * scale)) | 0, w, h);
       } else {
-        // Detailed silver-lime homing missile with glowing lime exhaust trail
-        ctx.fillStyle = 'rgba(132, 204, 22, 0.45)';
-        ctx.fillRect(Math.floor(b.x - 2), Math.floor(b.y + 6), 4, 10);
-        ctx.fillStyle = '#64748B';
-        ctx.fillRect(Math.floor(b.x - 3), Math.floor(b.y - 4), 6, 10);
-        ctx.fillStyle = '#84CC16';
-        ctx.fillRect(Math.floor(b.x - 2), Math.floor(b.y - 8), 4, 6);
-        ctx.fillStyle = '#ECFCCB';
-        ctx.fillRect(Math.floor(b.x - 1), Math.floor(b.y - 7), 2, 4);
+        ctx.drawImage(missileSpr, (b.x - 4) | 0, (b.y - 8) | 0);
       }
     }
   }
 
   private drawEnemyBullets(ctx: CanvasRenderingContext2D): void {
-    for (const b of this.enemyBullets) {
-      // Dark outer rim for readability on bright Jungle & Sea stages!
-      ctx.fillStyle = '#1E0628';
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.radius + 1.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Vibrant neon magenta/cyan ring
-      ctx.fillStyle = b.color;
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Pure white hot core
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, b.radius * 0.48, 0, Math.PI * 2);
-      ctx.fill();
+    const magSpr = this.atlas.enemyBulletMagenta;
+    const cyanSpr = this.atlas.enemyBulletCyan;
+    for (let i = 0; i < this.enemyBullets.length; i++) {
+      const b = this.enemyBullets[i];
+      const spr = b.color === '#38BDF8' ? cyanSpr : magSpr;
+      if (b.radius === 6) {
+        ctx.drawImage(spr, (b.x - 10) | 0, (b.y - 10) | 0);
+      } else {
+        const size = ((b.radius / 6) * 20) | 0;
+        ctx.drawImage(spr, (b.x - (size >> 1)) | 0, (b.y - (size >> 1)) | 0, size, size);
+      }
     }
   }
 
   private drawPickup(ctx: CanvasRenderingContext2D, p: Pickup): void {
     if (p.kind === 'scrapSmall' || p.kind === 'scrapLarge') {
-      const spr = p.kind === 'scrapLarge' ? this.atlas.scrapLarge : this.atlas.scrapSmall;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.age * 3.5);
-      ctx.drawImage(spr, -spr.width / 2, -spr.height / 2);
-      ctx.restore();
+      const frames =
+        p.kind === 'scrapLarge' ? this.atlas.scrapLargeFrames : this.atlas.scrapSmallFrames;
+      const frameIdx = ((p.age * 11) | 0) & 7;
+      const spr = frames[frameIdx];
+      ctx.drawImage(spr, (p.x - (spr.width >> 1)) | 0, (p.y - (spr.height >> 1)) | 0);
     } else {
-      const color = p.kind === 'power' ? '#FACC15' : p.kind === 'shield' ? '#38BDF8' : '#E879F9';
-      const letter = p.kind === 'power' ? 'P' : p.kind === 'shield' ? 'S' : 'M';
-      ctx.fillStyle = '#090D1C';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 12, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      ctx.font = 'bold 10px "Press Start 2P", monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = color;
-      ctx.fillText(letter, p.x + 0.5, p.y + 1);
-      ctx.textBaseline = 'alphabetic';
+      const spr =
+        p.kind === 'power'
+          ? this.atlas.pickupPower
+          : p.kind === 'shield'
+            ? this.atlas.pickupShield
+            : this.atlas.pickupMagnet;
+      ctx.drawImage(spr, (p.x - (spr.width >> 1)) | 0, (p.y - (spr.height >> 1)) | 0);
     }
   }
 
   private pushHud(force: boolean): void {
-    if (!force && !this.hudDirty && this.time - this.lastHudPushTime < 0.12) return;
+    if (!force && this.time - this.lastHudPushTime < 0.1) return;
     this.hudDirty = false;
     this.lastHudPushTime = this.time;
 
@@ -3014,6 +3220,7 @@ export class StarXEngine {
       magnetTier: this.upgrades.magnetTier,
       autoFire: this.autoFire,
       muted: this.audio.isMuted(),
+      musicMuted: this.audio.isMusicMuted(),
       bossWarning: this.bossWarningTimer > 0,
       bossWarningText: `${stageCfg.bossName} · ${stageCfg.bossTitle}`,
       bossActive: Boolean(this.boss && this.boss.defeatedTimer <= 0),

@@ -3,6 +3,7 @@ import {
   getArtAssets,
   JUNGLE_TILE_HEIGHT,
   TILE_FEATHER_PX,
+  type FeatheredTile,
 } from './artAssets';
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH } from './constants';
 import { resolveBiomeTileSlot } from './rules';
@@ -103,7 +104,45 @@ const STARS: Star[] = Array.from({ length: 104 }, (_, i) => {
     phase: hash(i + 201) * Math.PI * 2,
     sparkle: i % 13 === 0,
   };
-});
+}).sort((a, b) => (a.color < b.color ? -1 : a.color > b.color ? 1 : 0));
+
+const JUNGLE_MOTES = Array.from({ length: 14 }, (_, i) => ({
+  baseX: hash(i * 23 + 7) * PLAYFIELD_WIDTH,
+  baseY: hash(i * 41 + 13) * PLAYFIELD_HEIGHT,
+  phase: i * 1.7,
+  color: i % 3 === 0 ? 'rgba(134, 239, 172, 0.55)' : 'rgba(254, 240, 138, 0.45)',
+}));
+
+const SEA_GLINTS = Array.from({ length: 18 }, (_, i) => ({
+  baseX: hash(i * 19 + 5) * PLAYFIELD_WIDTH,
+  baseY: hash(i * 37 + 9) * PLAYFIELD_HEIGHT,
+  phase: i,
+}));
+
+const readyTilesScratch: FeatheredTile[] = [];
+
+function collectReadyTiles(source: Array<FeatheredTile | null>): FeatheredTile[] {
+  readyTilesScratch.length = 0;
+  for (let i = 0; i < source.length; i++) {
+    const t = source[i];
+    if (t !== null) readyTilesScratch.push(t);
+  }
+  return readyTilesScratch;
+}
+
+function drawClippedBand(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLCanvasElement,
+  dstY: number
+): void {
+  const imgH = img.height;
+  const top = dstY < 0 ? 0 : dstY;
+  const bottom = dstY + imgH > PLAYFIELD_HEIGHT ? PLAYFIELD_HEIGHT : dstY + imgH;
+  const sliceH = bottom - top;
+  if (sliceH <= 0) return;
+  const srcY = top - dstY;
+  ctx.drawImage(img, 0, srcY, img.width, sliceH, 0, top, img.width, sliceH);
+}
 
 interface BiomePropsCache {
   // Stage 1: Emerald Jungle (All 4 GDD Landmarks!)
@@ -1235,8 +1274,8 @@ function getJungleRiverCenter(worldRow: number): number {
  */
 function drawPacedBiomeStrip(
   ctx: CanvasRenderingContext2D,
-  landmarks: HTMLCanvasElement[],
-  filler: HTMLCanvasElement | null,
+  landmarks: FeatheredTile[],
+  filler: FeatheredTile | null,
   tileH: number,
   scrollDist: number
 ): void {
@@ -1248,7 +1287,7 @@ function drawPacedBiomeStrip(
     const screenY = Math.floor(scrollDist - worldIdx * stride);
     if (screenY >= PLAYFIELD_HEIGHT || screenY + tileH <= 0) continue;
 
-    let tile: HTMLCanvasElement;
+    let tile: FeatheredTile;
     let flip = false;
 
     if (filler && landmarks.length > 0) {
@@ -1263,35 +1302,27 @@ function drawPacedBiomeStrip(
       flip = landmarks.length === 1 && wrapIdx(worldIdx, 2) === 1;
     }
 
-    if (flip) {
-      ctx.save();
-      ctx.translate(PLAYFIELD_WIDTH, screenY);
-      ctx.scale(-1, 1);
-      ctx.drawImage(tile, 0, 0);
-      ctx.restore();
-    } else {
-      ctx.drawImage(tile, 0, screenY);
-    }
+    // Fast opaque blit for the lower body + alpha-blended 84px top seam, both viewport-clipped
+    drawClippedBand(ctx, flip ? tile.featherFlipped : tile.feather, screenY);
+    drawClippedBand(ctx, flip ? tile.bodyFlipped : tile.body, screenY + tile.featherHeight);
   }
 }
 
 function drawJungleBiome(ctx: CanvasRenderingContext2D, scrollDist: number, time: number): void {
   const art = getArtAssets();
-  const readyJungle = art.jungleTiles.filter((t): t is HTMLCanvasElement => t !== null);
+  const readyJungle = collectReadyTiles(art.jungleTiles);
   if (art.jungleFiller || readyJungle.length > 0) {
-    ctx.fillStyle = '#072215';
-    ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
-
     drawPacedBiomeStrip(ctx, readyJungle, art.jungleFiller, JUNGLE_TILE_HEIGHT, scrollDist);
 
     // Live 16-bit sunlit canopy motes & shimmering rainforest fireflies for parallax depth
-    for (let i = 0; i < 14; i++) {
-      const mx = Math.floor(
-        (hash(i * 23 + 7) * PLAYFIELD_WIDTH + Math.sin(time * 1.4 + i * 1.7) * 14 + PLAYFIELD_WIDTH) %
-          PLAYFIELD_WIDTH
-      );
-      const my = Math.floor((hash(i * 41 + 13) * PLAYFIELD_HEIGHT + scrollDist * 1.28) % PLAYFIELD_HEIGHT);
-      ctx.fillStyle = i % 3 === 0 ? 'rgba(134, 239, 172, 0.55)' : 'rgba(254, 240, 138, 0.45)';
+    const scrollShift = scrollDist * 1.28;
+    const t14 = time * 1.4;
+    for (let i = 0; i < JUNGLE_MOTES.length; i++) {
+      const m = JUNGLE_MOTES[i];
+      const mx =
+        ((m.baseX + Math.sin(t14 + m.phase) * 14 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
+      const my = ((m.baseY + scrollShift) % PLAYFIELD_HEIGHT) | 0;
+      ctx.fillStyle = m.color;
       ctx.fillRect(mx, my, 2, 2);
     }
     return;
@@ -1415,21 +1446,20 @@ function drawJungleBiome(ctx: CanvasRenderingContext2D, scrollDist: number, time
 
 function drawSeaWaterCityBiome(ctx: CanvasRenderingContext2D, scrollDist: number, time: number): void {
   const art = getArtAssets();
-  const readySea = art.seaTiles.filter((t): t is HTMLCanvasElement => t !== null);
+  const readySea = collectReadyTiles(art.seaTiles);
   if (art.seaFiller || readySea.length > 0) {
-    ctx.fillStyle = '#08266B';
-    ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
-
     drawPacedBiomeStrip(ctx, readySea, art.seaFiller, BIOME_TILE_HEIGHT, scrollDist);
 
     // Animated sunlit sparkling ocean glints scrolling smoothly over the water
-    for (let i = 0; i < 18; i++) {
-      const sx = Math.floor(
-        (hash(i * 19 + 5) * PLAYFIELD_WIDTH + Math.sin(time * 1.6 + i) * 8 + PLAYFIELD_WIDTH) %
-          PLAYFIELD_WIDTH
-      );
-      const sy = Math.floor((hash(i * 37 + 9) * PLAYFIELD_HEIGHT + scrollDist * 1.05) % PLAYFIELD_HEIGHT);
-      ctx.fillStyle = Math.floor(time * 5 + i) % 2 === 0 ? 'rgba(224, 242, 254, 0.65)' : 'rgba(56, 189, 248, 0.5)';
+    const scrollShift = scrollDist * 1.05;
+    const t16 = time * 1.6;
+    const t5 = (time * 5) | 0;
+    for (let i = 0; i < SEA_GLINTS.length; i++) {
+      const g = SEA_GLINTS[i];
+      const sx = ((g.baseX + Math.sin(t16 + g.phase) * 8 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
+      const sy = ((g.baseY + scrollShift) % PLAYFIELD_HEIGHT) | 0;
+      ctx.fillStyle =
+        (t5 + i) % 2 === 0 ? 'rgba(224, 242, 254, 0.65)' : 'rgba(56, 189, 248, 0.5)';
       ctx.fillRect(sx, sy, 6, 2);
     }
     return;
@@ -1479,11 +1509,11 @@ function drawSeaWaterCityBiome(ctx: CanvasRenderingContext2D, scrollDist: number
 function drawAsteroidBiome(ctx: CanvasRenderingContext2D, scrollDist: number, time: number): void {
   const art = getArtAssets();
   if (art.asteroidFiller || art.asteroidTile) {
-    ctx.fillStyle = '#0D091D';
-    ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
+    readyTilesScratch.length = 0;
+    if (art.asteroidTile) readyTilesScratch.push(art.asteroidTile);
     drawPacedBiomeStrip(
       ctx,
-      art.asteroidTile ? [art.asteroidTile] : [],
+      readyTilesScratch,
       art.asteroidFiller,
       BIOME_TILE_HEIGHT,
       scrollDist * 0.78
@@ -1538,11 +1568,11 @@ function drawAsteroidBiome(ctx: CanvasRenderingContext2D, scrollDist: number, ti
 function drawNebulaBiome(ctx: CanvasRenderingContext2D, scrollDist: number, time: number): void {
   const art = getArtAssets();
   if (art.nebulaFiller || art.nebulaTile) {
-    ctx.fillStyle = '#07081C';
-    ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
+    readyTilesScratch.length = 0;
+    if (art.nebulaTile) readyTilesScratch.push(art.nebulaTile);
     drawPacedBiomeStrip(
       ctx,
-      art.nebulaTile ? [art.nebulaTile] : [],
+      readyTilesScratch,
       art.nebulaFiller,
       BIOME_TILE_HEIGHT,
       scrollDist * 0.75
@@ -1595,11 +1625,11 @@ function drawNebulaBiome(ctx: CanvasRenderingContext2D, scrollDist: number, time
 function drawArmadaBiome(ctx: CanvasRenderingContext2D, scrollDist: number, time: number): void {
   const art = getArtAssets();
   if (art.armadaFiller || art.armadaTile) {
-    ctx.fillStyle = '#0D061A';
-    ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
+    readyTilesScratch.length = 0;
+    if (art.armadaTile) readyTilesScratch.push(art.armadaTile);
     drawPacedBiomeStrip(
       ctx,
-      art.armadaTile ? [art.armadaTile] : [],
+      readyTilesScratch,
       art.armadaFiller,
       BIOME_TILE_HEIGHT,
       scrollDist * 0.78
@@ -1653,17 +1683,23 @@ function drawStarfield(
   time: number,
   speedMult: number
 ): void {
+  const t4 = time * 4;
+  let lastColor = '';
   for (let i = 0; i < STARS.length; i++) {
     const s = STARS[i];
-    const y = (s.y + scrollDist * (s.speed / 60) * speedMult) % PLAYFIELD_HEIGHT;
-    const twinkle = Math.sin(time * 4 + s.phase) > 0.72;
-    ctx.fillStyle = twinkle ? '#FFFFFF' : s.color;
-    ctx.fillRect(s.x, Math.floor(y), s.size, s.size);
-    // Crisp 4-point arcade star glint on bright hero stars (matches arcade_gameplay_mockup!)
+    const y = ((s.y + scrollDist * (s.speed / 60) * speedMult) % PLAYFIELD_HEIGHT) | 0;
+    const twinkle = Math.sin(t4 + s.phase) > 0.72;
+    const col = twinkle ? '#FFFFFF' : s.color;
+    if (col !== lastColor) {
+      ctx.fillStyle = col;
+      lastColor = col;
+    }
+    ctx.fillRect(s.x, y, s.size, s.size);
     if (s.sparkle && twinkle) {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
-      ctx.fillRect(s.x - 3, Math.floor(y), 7, 1);
-      ctx.fillRect(s.x, Math.floor(y) - 3, 1, 7);
+      ctx.fillRect(s.x - 3, y, 7, 1);
+      ctx.fillRect(s.x, y - 3, 1, 7);
+      lastColor = 'rgba(255, 255, 255, 0.75)';
     }
   }
 }

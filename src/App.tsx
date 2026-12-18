@@ -51,6 +51,7 @@ function makeDefaultHud(highScore: number): HudSnapshot {
     magnetTier: 1,
     autoFire: true,
     muted: false,
+    musicMuted: false,
     bossWarning: false,
     bossWarningText: '',
     bossActive: false,
@@ -78,14 +79,21 @@ export default function App() {
 
   const onHudUpdateRef = useRef<(snap: HudSnapshot) => void>(() => {});
   const onRunEndRef = useRef<(sum: RunSummary) => void>(() => {});
+  const lastUpgradesVersionRef = useRef<number>(-1);
 
   onHudUpdateRef.current = (snap: HudSnapshot) => {
     setHud(snap);
-    if (engineRef.current) {
-      setUpgrades({
-        ...engineRef.current.getUpgrades(),
-        weapons: { ...engineRef.current.getUpgrades().weapons },
-      });
+    const engine = engineRef.current;
+    if (engine) {
+      const nextVer = engine.getUpgradesVersion();
+      if (nextVer !== lastUpgradesVersionRef.current) {
+        lastUpgradesVersionRef.current = nextVer;
+        const upg = engine.getUpgrades();
+        setUpgrades({
+          ...upg,
+          weapons: { ...upg.weapons },
+        });
+      }
     }
   };
 
@@ -184,6 +192,10 @@ export default function App() {
 
   const handleToggleMute = useCallback(() => {
     engineRef.current?.toggleMute();
+  }, []);
+
+  const handleToggleMusicMute = useCallback(() => {
+    engineRef.current?.toggleMusicMute();
   }, []);
 
   const handleTogglePause = useCallback(() => {
@@ -329,9 +341,11 @@ export default function App() {
         <TitleScreen
           difficulty={hud.difficulty}
           highScore={highScores[0]?.score ?? 0}
+          musicMuted={hud.musicMuted}
           onSelectDifficulty={handleSelectDifficulty}
           onStart={handleStart}
           onOpenHighScores={() => setShowHighScores(true)}
+          onToggleMusicMute={handleToggleMusicMute}
         />
       )}
 
@@ -341,6 +355,7 @@ export default function App() {
           onSelectWeapon={handleSelectWeapon}
           onTriggerEmp={handleTriggerEmp}
           onToggleMute={handleToggleMute}
+          onToggleMusicMute={handleToggleMusicMute}
           onTogglePause={handleTogglePause}
           onRestart={handleRestart}
         />

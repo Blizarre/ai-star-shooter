@@ -7,18 +7,25 @@ import {
   circleHit,
   computeKillScore,
   computeStageClearBonus,
+  computeWeaponMaxDps,
   createInitialUpgrades,
   cycleWeapon,
+  ENEMY_VULNERABLE_TOP_Y,
   getComboMultiplier,
   getNextStageInfo,
   getShopItemCost,
+  getStageBossBaseHp,
   getStageConfig,
+  getStageEnemyHpScale,
+  getWeaponTuning,
   insertHighScore,
+  isEnemyOnScreenTargetable,
   pointToSegmentDistSq,
   resolveBiomeTileSlot,
   sanitizeInitials,
 } from './rules';
-import { SEED_HIGH_SCORES } from './constants';
+import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, SEED_HIGH_SCORES } from './constants';
+import { ChiptuneAudio, TRACKS, type MusicTrack } from './audio';
 
 test('5-stage biome progression matches Jungle -> Sea -> Asteroid -> Nebula -> Armada', () => {
   assert.equal(getStageConfig(1).biome, 'jungle');
@@ -165,4 +172,117 @@ test('Stage tile pacing keeps high-detail landmarks at 20% (2-3 appearances per 
   assert.equal(landmarkSlots.length / 15, 0.2);
   assert.deepEqual(landmarkIndices, [0, 1, 2]);
 });
+
+test('Weapon balance preserves Stage 1 Lv. 1 Vulcan while curbing Lv. 3-4 Plasma & Missiles', () => {
+  // Stage 1 Lv. 1 Vulcan baseline stays exact (2 shots x 13.5 dmg / 0.13s ≈ 207.7 DPS)
+  const v1 = getWeaponTuning('vulcan', 1);
+  assert.equal(v1.projectiles, 2);
+  assert.equal(v1.damage, 13.5);
+  assert.equal(v1.cooldown, 0.13);
+
+  // Homing Missiles trade raw DPS for auto-lock safety (stays well below old 600/909 DPS)
+  const m3Dps = computeWeaponMaxDps('missiles', 3);
+  const m4Dps = computeWeaponMaxDps('missiles', 4);
+  const p3Dps = computeWeaponMaxDps('plasma', 3);
+  const p4Dps = computeWeaponMaxDps('plasma', 4);
+  assert.ok(m3Dps > 200 && m3Dps < 260, `Expected Lv.3 Missiles DPS ~236, got ${m3Dps}`);
+  assert.ok(m4Dps > 300 && m4Dps < 360, `Expected Lv.4 Missiles DPS ~332, got ${m4Dps}`);
+  assert.ok(p3Dps > 260 && p3Dps < 310, `Expected Lv.3 Plasma DPS ~286, got ${p3Dps}`);
+  assert.ok(p4Dps > 350 && p4Dps < 410, `Expected Lv.4 Plasma DPS ~377, got ${p4Dps}`);
+  // Homing Missiles always have lower concentrated DPS than focused Plasma at matching level
+  assert.ok(m3Dps < p3Dps);
+  assert.ok(m4Dps < p4Dps);
+});
+
+test('Stage 2-5 HP scaling ramps up cleanly without altering Stage 1, and blocks off-screen spawn camping', () => {
+  assert.equal(getStageEnemyHpScale(1, 'arcade', 1), 1.0);
+  assert.equal(getStageBossBaseHp(1, 'arcade', 1), 520);
+  assert.ok(getStageEnemyHpScale(2, 'arcade', 1) >= 1.35);
+  assert.ok(getStageEnemyHpScale(3, 'arcade', 1) >= 1.8);
+  assert.ok(getStageEnemyHpScale(5, 'arcade', 1) >= 3.0);
+  assert.ok(getStageBossBaseHp(5, 'arcade', 1) >= 2000);
+
+  // Enemies entering above the top border cannot be spawn-camped
+  assert.equal(
+    isEnemyOnScreenTargetable(240, -10, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT, ENEMY_VULNERABLE_TOP_Y),
+    false
+  );
+  assert.equal(
+    isEnemyOnScreenTargetable(240, 12, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT, ENEMY_VULNERABLE_TOP_Y),
+    false
+  );
+  assert.equal(
+    isEnemyOnScreenTargetable(240, 32, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT, ENEMY_VULNERABLE_TOP_Y),
+    true
+  );
+});
+
+test('16-bit soundtrack arrangements have 8 full 64-step multi-layer tracks and safe Node instantiation', () => {
+  const expectedTracks: MusicTrack[] = [
+    'title',
+    'jungle',
+    'sea',
+    'asteroid',
+    'nebula',
+    'armada',
+    'boss',
+    'shop',
+  ];
+
+  assert.deepEqual(Object.keys(TRACKS).sort(), [...expectedTracks].sort());
+
+  for (const key of expectedTracks) {
+    const track = TRACKS[key];
+    assert.ok(track.name.length > 0, `${key} should have a title`);
+    assert.ok(track.bpm >= 100 && track.bpm <= 180, `${key} BPM ${track.bpm} out of range`);
+    assert.ok(track.swing >= 0 && track.swing <= 0.2, `${key} swing out of range`);
+    assert.ok(track.echoMix >= 0 && track.echoMix <= 0.5, `${key} echoMix out of range`);
+
+    assert.equal(track.lead.length, 64, `${key} lead must have 64 steps`);
+    assert.equal(track.bass.length, 64, `${key} bass must have 64 steps`);
+    assert.equal(track.arp.length, 64, `${key} arp must have 64 steps`);
+    assert.notEqual(track.lead[0], -1, `${key} lead must not start with sustain`);
+    assert.notEqual(track.bass[0], -1, `${key} bass must not start with sustain`);
+
+    assert.equal(track.chords.length, 8, `${key} must define 8 half-bar chords`);
+    for (const chord of track.chords) {
+      assert.ok(chord.length >= 3, `${key} chords must be polyphonic (3+ notes)`);
+      for (const midi of chord) {
+        assert.ok(midi >= 24 && midi <= 108, `${key} chord MIDI ${midi} out of range`);
+      }
+    }
+
+    for (const hitStep of track.brassHits) {
+      assert.ok(
+        Number.isInteger(hitStep) && hitStep >= 0 && hitStep < 64,
+        `${key} brassHit ${hitStep} out of 0..63 range`
+      );
+    }
+  }
+
+  // Headless safety in Node (no window / AudioContext)
+  const audio = new ChiptuneAudio();
+  assert.equal(audio.isMuted(), false);
+  assert.equal(audio.toggleMute(), true);
+  audio.setMuted(false);
+  assert.equal(audio.isMusicMuted(), false);
+  assert.equal(audio.toggleMusicMute(), true);
+  assert.equal(audio.isMusicMuted(), true);
+  audio.setMusicMuted(false);
+  assert.equal(audio.isMusicMuted(), false);
+  audio.unlock();
+  audio.playBiomeTrack('jungle');
+  audio.playBiomeTrack('jungle');
+  audio.setOverdrive(true);
+  audio.setPaused(true);
+  audio.setPaused(true);
+  audio.setPaused(false);
+  audio.setPaused(false);
+  audio.sfxShoot('vulcan');
+  audio.sfxExplosion(true);
+  audio.sfxBossWarning();
+  audio.stopMusic();
+});
+
+
 

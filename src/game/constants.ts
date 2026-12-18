@@ -88,7 +88,7 @@ export const WEAPON_LIST: WeaponMeta[] = [
     role: 'Wide Golden Fan · Crowd Control',
     color: '#FACC15',
     unlockCost: 0,
-    upgradeCosts: [280, 560, 980],
+    upgradeCosts: [280, 760, 1380],
   },
   {
     id: 'plasma',
@@ -98,7 +98,7 @@ export const WEAPON_LIST: WeaponMeta[] = [
     role: 'Piercing Cyan Beams · Boss Melter',
     color: '#38BDF8',
     unlockCost: 340,
-    upgradeCosts: [320, 620, 1080],
+    upgradeCosts: [340, 840, 1520],
   },
   {
     id: 'wave',
@@ -108,7 +108,7 @@ export const WEAPON_LIST: WeaponMeta[] = [
     role: 'Wide Magenta Arcs · Lane Sweeper',
     color: '#E879F9',
     unlockCost: 380,
-    upgradeCosts: [340, 650, 1120],
+    upgradeCosts: [360, 880, 1560],
   },
   {
     id: 'missiles',
@@ -118,7 +118,7 @@ export const WEAPON_LIST: WeaponMeta[] = [
     role: 'Auto-Lock Salvos · Dodge Focus',
     color: '#84CC16',
     unlockCost: 420,
-    upgradeCosts: [360, 680, 1160],
+    upgradeCosts: [380, 920, 1620],
   },
 ];
 

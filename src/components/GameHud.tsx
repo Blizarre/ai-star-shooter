@@ -1,4 +1,4 @@
-import { Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { Music, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { STAGES, WEAPON_LIST } from '../game/constants';
 import type { HudSnapshot, WeaponId } from '../game/types';
 import {
@@ -14,6 +14,7 @@ interface GameHudProps {
   onSelectWeapon: (w: WeaponId) => void;
   onTriggerEmp: () => void;
   onToggleMute: () => void;
+  onToggleMusicMute: () => void;
   onTogglePause: () => void;
   onRestart: () => void;
 }
@@ -23,6 +24,7 @@ export function GameHud({
   onSelectWeapon,
   onTriggerEmp,
   onToggleMute,
+  onToggleMusicMute,
   onTogglePause,
   onRestart,
 }: GameHudProps) {
@@ -124,8 +126,32 @@ export function GameHud({
             <button
               type="button"
               tabIndex={-1}
+              aria-pressed={hud.musicMuted}
+              aria-label={hud.musicMuted ? 'Turn music on' : 'Cut music'}
+              title={hud.musicMuted ? 'Music Off (Click to enable)' : 'Cut Music'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMusicMute();
+              }}
+              className={`relative w-9 h-9 flex items-center justify-center border-2 cursor-pointer ${
+                hud.musicMuted
+                  ? 'bg-[#210D1B]/90 hover:bg-[#321428] border-rose-500/70 text-rose-300'
+                  : 'bg-[#0A1128]/90 hover:bg-[#172554] border-cyan-500/60 text-cyan-200'
+              }`}
+            >
+              <Music className="w-4 h-4" />
+              {hud.musicMuted && (
+                <span
+                  aria-hidden="true"
+                  className="absolute w-5 h-0.5 bg-rose-400 rotate-45 pointer-events-none"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
               aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
-              title="Mute (M)"
+              title="Mute All (M)"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onToggleMute();

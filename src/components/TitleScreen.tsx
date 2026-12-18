@@ -1,3 +1,4 @@
+import { Music } from 'lucide-react';
 import { DIFFICULTY_CONFIGS } from '../game/constants';
 import type { Difficulty } from '../game/types';
 import { StarXTitleEmblem } from './Icons';
@@ -5,9 +6,11 @@ import { StarXTitleEmblem } from './Icons';
 interface TitleScreenProps {
   difficulty: Difficulty;
   highScore: number;
+  musicMuted: boolean;
   onSelectDifficulty: (d: Difficulty) => void;
   onStart: () => void;
   onOpenHighScores: () => void;
+  onToggleMusicMute: () => void;
 }
 
 const DIFFICULTIES: Difficulty[] = ['cadet', 'arcade', 'ace'];
@@ -15,9 +18,11 @@ const DIFFICULTIES: Difficulty[] = ['cadet', 'arcade', 'ace'];
 export function TitleScreen({
   difficulty,
   highScore,
+  musicMuted,
   onSelectDifficulty,
   onStart,
   onOpenHighScores,
+  onToggleMusicMute,
 }: TitleScreenProps) {
   const activeDiff = DIFFICULTY_CONFIGS[difficulty];
 
@@ -71,13 +76,34 @@ export function TitleScreen({
           START GAME
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenHighScores}
-          className="w-full py-2.5 px-4 bg-[#101A3B] hover:bg-[#172554] text-cyan-200 font-pixel text-[11px] border-2 border-cyan-500/50 transition-colors cursor-pointer whitespace-nowrap"
-        >
-          HIGH SCORES
-        </button>
+        <div className="grid grid-cols-2 gap-2 w-full">
+          <button
+            type="button"
+            onClick={onOpenHighScores}
+            className="py-2.5 px-2 bg-[#101A3B] hover:bg-[#172554] text-cyan-200 font-pixel text-[10px] border-2 border-cyan-500/50 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            HIGH SCORES
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={musicMuted}
+            onClick={onToggleMusicMute}
+            className={`py-2.5 px-2 font-pixel text-[10px] border-2 transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+              musicMuted
+                ? 'bg-[#210D1B] hover:bg-[#321428] text-rose-300 border-rose-500/70'
+                : 'bg-[#101A3B] hover:bg-[#172554] text-cyan-200 border-cyan-500/50'
+            }`}
+          >
+            <span className="relative inline-flex items-center justify-center shrink-0" aria-hidden="true">
+              <Music className="w-3.5 h-3.5" />
+              {musicMuted && (
+                <span className="absolute w-4 h-0.5 bg-rose-400 rotate-45 pointer-events-none" />
+              )}
+            </span>
+            <span>{musicMuted ? 'MUSIC: OFF' : 'MUSIC: ON'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Bottom Safe Margin: Flat Borderless Inline Control Hint */}

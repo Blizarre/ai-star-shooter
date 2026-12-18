@@ -85,6 +85,7 @@ export interface HudSnapshot {
   magnetTier: number;
   autoFire: boolean;
   muted: boolean;
+  musicMuted: boolean;
   bossWarning: boolean;
   bossWarningText: string;
   bossActive: boolean;

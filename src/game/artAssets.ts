@@ -4,19 +4,29 @@
 // and performs clean chroma-key extraction + weapon-morph hardpoints for the player ship.
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH } from './constants';
 import type { PlayerShipFrames } from './sprites';
-import type { WeaponId } from './types';
+import type { BiomeId, WeaponId } from './types';
+
+export interface FeatheredTile {
+  feather: HTMLCanvasElement;
+  body: HTMLCanvasElement;
+  featherFlipped: HTMLCanvasElement;
+  bodyFlipped: HTMLCanvasElement;
+  width: number;
+  height: number;
+  featherHeight: number;
+}
 
 export interface LoadedArtAssets {
-  jungleTiles: Array<HTMLCanvasElement | null>;
-  jungleFiller: HTMLCanvasElement | null;
-  seaTiles: Array<HTMLCanvasElement | null>;
-  seaFiller: HTMLCanvasElement | null;
-  asteroidTile: HTMLCanvasElement | null;
-  asteroidFiller: HTMLCanvasElement | null;
-  nebulaTile: HTMLCanvasElement | null;
-  nebulaFiller: HTMLCanvasElement | null;
-  armadaTile: HTMLCanvasElement | null;
-  armadaFiller: HTMLCanvasElement | null;
+  jungleTiles: Array<FeatheredTile | null>;
+  jungleFiller: FeatheredTile | null;
+  seaTiles: Array<FeatheredTile | null>;
+  seaFiller: FeatheredTile | null;
+  asteroidTile: FeatheredTile | null;
+  asteroidFiller: FeatheredTile | null;
+  nebulaTile: FeatheredTile | null;
+  nebulaFiller: FeatheredTile | null;
+  armadaTile: FeatheredTile | null;
+  armadaFiller: FeatheredTile | null;
   heroByWeapon: Record<WeaponId, PlayerShipFrames> | null;
   loadedCount: number;
   totalCount: number;
@@ -49,24 +59,34 @@ const ASSET_URLS = {
 } as const;
 
 let cache: LoadedArtAssets | null = null;
+const startedBiomes = new Set<BiomeId>();
 
-function createOffscreen(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+function createOffscreen(
+  w: number,
+  h: number,
+  opaque = false
+): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  const ctx = c.getContext('2d')!;
+  const ctx = (opaque ? c.getContext('2d', { alpha: false }) : c.getContext('2d')) ?? c.getContext('2d')!;
   ctx.imageSmoothingEnabled = false;
   return [c, ctx];
 }
 
+function flipCanvasHoriz(src: HTMLCanvasElement, opaque: boolean): HTMLCanvasElement {
+  const [c, ctx] = createOffscreen(src.width, src.height, opaque);
+  ctx.translate(src.width, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(src, 0, 0);
+  return c;
+}
+
 /**
- * Renders a loaded biome artwork onto a playfield-width offscreen tile, trims any
- * tiny outer JPEG/vignette edge inset, adds a subtle readability glaze so arcade
- * bullets & golden scrap pop crisply, and applies a TOP-ONLY smoothstep alpha feather.
- *
- * Why top-only feathering? When tiles are drawn top-to-bottom with stride = H - featherPx,
- * each tile's fading top band composites over the PREVIOUS tile's 100%-opaque lower body,
- * yielding an exact 1.000 opacity linear cross-fade with ZERO dark seam band!
+ * Renders a loaded biome artwork into a split fast-compositing tile:
+ * - `feather` (480 x 84, alpha): smoothstep vertical fade band composited over prior tile
+ * - `body` (480 x (H - 84), opaque `{ alpha: false }`): zero-alpha-blend raw blit for 85%+ of screen
+ * Pre-computes horizontal flipped copies at load time so scrolling never hitches mid-stage.
  */
 function buildFeatheredTile(
   img: HTMLImageElement,
@@ -75,43 +95,56 @@ function buildFeatheredTile(
   cropInsetFrac: number,
   featherPx: number,
   glazeRgba: string
-): HTMLCanvasElement {
-  const [canvas, ctx] = createOffscreen(targetW, targetH);
+): FeatheredTile {
+  const [fullCanvas, fullCtx] = createOffscreen(targetW, targetH, true);
 
   const insetX = Math.floor(img.naturalWidth * cropInsetFrac);
   const insetY = Math.floor(img.naturalHeight * cropInsetFrac);
   const srcW = Math.max(1, img.naturalWidth - insetX * 2);
   const srcH = Math.max(1, img.naturalHeight - insetY * 2);
 
-  // Use smooth downsampling once into the 480px tile to avoid shimmering Moire aliasing
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, insetX, insetY, srcW, srcH, 0, 0, targetW, targetH);
+  // Smooth downsample once into the 480px tile to avoid shimmering Moire aliasing
+  fullCtx.imageSmoothingEnabled = true;
+  fullCtx.imageSmoothingQuality = 'high';
+  fullCtx.drawImage(img, insetX, insetY, srcW, srcH, 0, 0, targetW, targetH);
 
   // Subtle dark arcade contrast glaze so bright neon bullets & golden scrap always read instantly
   if (glazeRgba) {
-    ctx.fillStyle = glazeRgba;
-    ctx.fillRect(0, 0, targetW, targetH);
+    fullCtx.fillStyle = glazeRgba;
+    fullCtx.fillRect(0, 0, targetW, targetH);
   }
 
-  // Apply smoothstep alpha fade ONLY across the top `featherPx` band
+  // 1. Opaque body slice (fast opaque blit, zero alpha compositing math per frame)
+  const bodyH = Math.max(1, targetH - featherPx);
+  const [body, bodyCtx] = createOffscreen(targetW, bodyH, true);
+  bodyCtx.drawImage(fullCanvas, 0, featherPx, targetW, bodyH, 0, 0, targetW, bodyH);
+
+  // 2. Smoothstep-feathered top seam slice (only 84px tall!)
+  const [feather, featherCtx] = createOffscreen(targetW, featherPx, false);
+  featherCtx.drawImage(fullCanvas, 0, 0, targetW, featherPx, 0, 0, targetW, featherPx);
   if (featherPx > 0) {
-    ctx.globalCompositeOperation = 'destination-in';
-    const grad = ctx.createLinearGradient(0, 0, 0, targetH);
+    featherCtx.globalCompositeOperation = 'destination-in';
+    const grad = featherCtx.createLinearGradient(0, 0, 0, featherPx);
     const steps = 8;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const smooth = t * t * (3 - 2 * t);
-      const stopPos = (t * featherPx) / targetH;
-      grad.addColorStop(stopPos, `rgba(255, 255, 255, ${smooth.toFixed(4)})`);
+      grad.addColorStop(t, `rgba(255, 255, 255, ${smooth.toFixed(4)})`);
     }
-    grad.addColorStop(1, 'rgba(255, 255, 255, 1)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.globalCompositeOperation = 'source-over';
+    featherCtx.fillStyle = grad;
+    featherCtx.fillRect(0, 0, targetW, featherPx);
+    featherCtx.globalCompositeOperation = 'source-over';
   }
 
-  return canvas;
+  return {
+    feather,
+    body,
+    featherFlipped: flipCanvasHoriz(feather, false),
+    bodyFlipped: flipCanvasHoriz(body, true),
+    width: targetW,
+    height: targetH,
+    featherHeight: featherPx,
+  };
 }
 
 function isMagentaBg(r: number, g: number, b: number): boolean {
@@ -380,6 +413,143 @@ function loadImageAsset(url: string, onReady: (img: HTMLImageElement) => void): 
   img.src = url;
 }
 
+/**
+ * Loads only the requested biome's artwork tiles once (idempotent) so future stages
+ * never decode JPEGs or build offscreen canvases during active combat on earlier stages.
+ */
+export function preloadBiomeAssets(biome: BiomeId): void {
+  const state = getArtAssets();
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+  if (startedBiomes.has(biome)) return;
+  startedBiomes.add(biome);
+
+  if (biome === 'jungle') {
+    ASSET_URLS.jungle.forEach((url, index) => {
+      loadImageAsset(url, (img) => {
+        state.jungleTiles[index] = buildFeatheredTile(
+          img,
+          PLAYFIELD_WIDTH,
+          JUNGLE_TILE_HEIGHT,
+          0.015,
+          TILE_FEATHER_PX,
+          'rgba(4, 16, 12, 0.14)'
+        );
+        state.loadedCount++;
+      });
+    });
+
+    loadImageAsset(ASSET_URLS.jungleFiller, (img) => {
+      state.jungleFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        JUNGLE_TILE_HEIGHT,
+        0.015,
+        TILE_FEATHER_PX,
+        'rgba(4, 16, 12, 0.14)'
+      );
+      state.loadedCount++;
+    });
+  } else if (biome === 'sea') {
+    ASSET_URLS.sea.forEach((url, index) => {
+      loadImageAsset(url, (img) => {
+        state.seaTiles[index] = buildFeatheredTile(
+          img,
+          PLAYFIELD_WIDTH,
+          BIOME_TILE_HEIGHT,
+          0.025,
+          TILE_FEATHER_PX,
+          'rgba(4, 14, 34, 0.12)'
+        );
+        state.loadedCount++;
+      });
+    });
+
+    loadImageAsset(ASSET_URLS.seaFiller, (img) => {
+      state.seaFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(4, 14, 34, 0.12)'
+      );
+      state.loadedCount++;
+    });
+  } else if (biome === 'asteroid') {
+    loadImageAsset(ASSET_URLS.asteroid, (img) => {
+      state.asteroidTile = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(6, 4, 16, 0.10)'
+      );
+      state.loadedCount++;
+    });
+
+    loadImageAsset(ASSET_URLS.asteroidFiller, (img) => {
+      state.asteroidFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(6, 4, 16, 0.10)'
+      );
+      state.loadedCount++;
+    });
+  } else if (biome === 'nebula') {
+    loadImageAsset(ASSET_URLS.nebula, (img) => {
+      state.nebulaTile = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(6, 6, 20, 0.12)'
+      );
+      state.loadedCount++;
+    });
+
+    loadImageAsset(ASSET_URLS.nebulaFiller, (img) => {
+      state.nebulaFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(6, 6, 20, 0.12)'
+      );
+      state.loadedCount++;
+    });
+  } else if (biome === 'armada') {
+    loadImageAsset(ASSET_URLS.armada, (img) => {
+      state.armadaTile = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(8, 4, 18, 0.10)'
+      );
+      state.loadedCount++;
+    });
+
+    loadImageAsset(ASSET_URLS.armadaFiller, (img) => {
+      state.armadaFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(8, 4, 18, 0.10)'
+      );
+      state.loadedCount++;
+    });
+  }
+}
+
 export function getArtAssets(): LoadedArtAssets {
   if (cache) return cache;
 
@@ -408,136 +578,8 @@ export function getArtAssets(): LoadedArtAssets {
 
   const state = cache;
 
-  // Stage 1: Emerald Jungle (4 GDD landmarks + seamless canopy/river filler, 480x480)
-  ASSET_URLS.jungle.forEach((url, index) => {
-    loadImageAsset(url, (img) => {
-      state.jungleTiles[index] = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        JUNGLE_TILE_HEIGHT,
-        0.015,
-        TILE_FEATHER_PX,
-        'rgba(4, 16, 12, 0.14)'
-      );
-      state.loadedCount++;
-    });
-  });
-
-  loadImageAsset(ASSET_URLS.jungleFiller, (img) => {
-    state.jungleFiller = buildFeatheredTile(
-      img,
-      PLAYFIELD_WIDTH,
-      JUNGLE_TILE_HEIGHT,
-      0.015,
-      TILE_FEATHER_PX,
-      'rgba(4, 16, 12, 0.14)'
-    );
-    state.loadedCount++;
-  });
-
-  // Stage 2: Azure Archipelago & Floating Water-City (2 landmarks + open sea filler, 480x640)
-  ASSET_URLS.sea.forEach((url, index) => {
-    loadImageAsset(url, (img) => {
-      state.seaTiles[index] = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.025, // trim slight dark rounded corners at extreme edges
-        TILE_FEATHER_PX,
-        'rgba(4, 14, 34, 0.12)'
-      );
-      state.loadedCount++;
-    });
-  });
-
-  loadImageAsset(ASSET_URLS.seaFiller, (img) => {
-    state.seaFiller = buildFeatheredTile(
-      img,
-      PLAYFIELD_WIDTH,
-      BIOME_TILE_HEIGHT,
-      0.018,
-      TILE_FEATHER_PX,
-      'rgba(4, 14, 34, 0.12)'
-    );
-    state.loadedCount++;
-  });
-
-  // Stage 3: Orbital Asteroid Belt (landmark + quiet space filler, 480x640)
-  loadImageAsset(ASSET_URLS.asteroid, (img) => {
-    state.asteroidTile = buildFeatheredTile(
-      img,
-      PLAYFIELD_WIDTH,
-      BIOME_TILE_HEIGHT,
-      0.018,
-      TILE_FEATHER_PX,
-      'rgba(6, 4, 16, 0.10)'
-    );
-    state.loadedCount++;
-  });
-
-  loadImageAsset(ASSET_URLS.asteroidFiller, (img) => {
-    state.asteroidFiller = buildFeatheredTile(
-      img,
-      PLAYFIELD_WIDTH,
-      BIOME_TILE_HEIGHT,
-      0.018,
-      TILE_FEATHER_PX,
-      'rgba(6, 4, 16, 0.10)'
-    );
-    state.loadedCount++;
-  });
-
-  // Stage 4: Prism Nebula (landmark + soft nebula mist filler, 480x640)
-  loadImageAsset(ASSET_URLS.nebula, (img) => {
-    state.nebulaTile = buildFeatheredTile(
-      img,
-      PLAYFIELD_WIDTH,
-      BIOME_TILE_HEIGHT,
-      0.018,
-      TILE_FEATHER_PX,
-      'rgba(6, 6, 20, 0.12)'
-    );
-    state.loadedCount++;
-  });
-
-  loadImageAsset(ASSET_URLS.nebulaFiller, (img) => {
-    state.nebulaFiller = buildFeatheredTile(
-      img,
-      PLAYFIELD_WIDTH,
-      BIOME_TILE_HEIGHT,
-      0.018,
-      TILE_FEATHER_PX,
-      'rgba(6, 6, 20, 0.12)'
-    );
-    state.loadedCount++;
-  });
-
-  // Stage 5: Armada Heart (colossal trench landmark + starry outer chasm filler, 480x640)
-  loadImageAsset(ASSET_URLS.armada, (img) => {
-    state.armadaTile = buildFeatheredTile(
-      img,
-      PLAYFIELD_WIDTH,
-      BIOME_TILE_HEIGHT,
-      0.018,
-      TILE_FEATHER_PX,
-      'rgba(8, 4, 18, 0.10)'
-    );
-    state.loadedCount++;
-  });
-
-  loadImageAsset(ASSET_URLS.armadaFiller, (img) => {
-    state.armadaFiller = buildFeatheredTile(
-      img,
-      PLAYFIELD_WIDTH,
-      BIOME_TILE_HEIGHT,
-      0.018,
-      TILE_FEATHER_PX,
-      'rgba(8, 4, 18, 0.10)'
-    );
-    state.loadedCount++;
-  });
-
-  // Hero Starfighter: STAR-X 7 (chroma-key extracted + weapon hardpoints)
+  // Immediately prioritize Hero Starfighter + Stage 1 (Emerald Jungle);
+  // Stages 2-5 preload cleanly on demand or in the Scrap Hangar between stages!
   loadImageAsset(ASSET_URLS.heroShip, (img) => {
     const frames = extractHeroShipFrames(img);
     if (frames) {
@@ -545,6 +587,7 @@ export function getArtAssets(): LoadedArtAssets {
     }
     state.loadedCount++;
   });
+  preloadBiomeAssets('jungle');
 
   return cache;
 }

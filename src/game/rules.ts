@@ -323,3 +323,116 @@ export function resolveBiomeTileSlot(worldIdx: number, landmarkCount: number): B
   return { isLandmark: false, landmarkIndex: 0, flipX };
 }
 
+export const ENEMY_VULNERABLE_TOP_Y = 24;
+export const MISSILE_LOCK_TOP_Y = 28;
+
+export interface WeaponTuning {
+  cooldown: number;
+  damage: number;
+  sideDamage: number;
+  projectiles: number;
+  pierce: number;
+  speed: number;
+  radius: number;
+}
+
+/**
+ * Pure weapon balance table preserving Stage 1 Lv. 1 Vulcan exactly while keeping
+ * Lv. 2-4 upgrades in a fair ~1.8x-2.4x band with distinct weapon roles:
+ * - Vulcan: wide fan crowd control
+ * - Plasma: narrow focused piercing beam
+ * - Wave: wide multi-lane sweeper
+ * - Missiles: lowest concentrated DPS in exchange for multi-target auto-homing safety
+ */
+export function getWeaponTuning(weapon: WeaponId, rawLevel: number): WeaponTuning {
+  const lv = Math.max(1, Math.min(4, Math.floor(rawLevel)));
+  if (weapon === 'vulcan') {
+    const table: Record<number, WeaponTuning> = {
+      1: { cooldown: 0.13, damage: 13.5, sideDamage: 13.5, projectiles: 2, pierce: 0, speed: 590, radius: 4 },
+      2: { cooldown: 0.13, damage: 11.5, sideDamage: 11.5, projectiles: 3, pierce: 0, speed: 590, radius: 4 },
+      3: { cooldown: 0.125, damage: 9.5, sideDamage: 9.5, projectiles: 5, pierce: 0, speed: 600, radius: 4.5 },
+      4: { cooldown: 0.12, damage: 8.5, sideDamage: 8.5, projectiles: 7, pierce: 0, speed: 610, radius: 4.5 },
+    };
+    return table[lv];
+  }
+  if (weapon === 'plasma') {
+    const table: Record<number, WeaponTuning> = {
+      1: { cooldown: 0.18, damage: 28, sideDamage: 28, projectiles: 1, pierce: 1, speed: 740, radius: 5 },
+      2: { cooldown: 0.18, damage: 19.5, sideDamage: 19.5, projectiles: 2, pierce: 1, speed: 740, radius: 5 },
+      3: { cooldown: 0.175, damage: 25, sideDamage: 25, projectiles: 2, pierce: 2, speed: 750, radius: 5.5 },
+      4: { cooldown: 0.175, damage: 22, sideDamage: 22, projectiles: 3, pierce: 3, speed: 760, radius: 6 },
+    };
+    return table[lv];
+  }
+  if (weapon === 'wave') {
+    const table: Record<number, WeaponTuning> = {
+      1: { cooldown: 0.21, damage: 24, sideDamage: 0, projectiles: 1, pierce: 1, speed: 460, radius: 15 },
+      2: { cooldown: 0.21, damage: 24, sideDamage: 14, projectiles: 3, pierce: 1, speed: 465, radius: 17 },
+      3: { cooldown: 0.205, damage: 29, sideDamage: 18, projectiles: 3, pierce: 2, speed: 470, radius: 20 },
+      4: { cooldown: 0.2, damage: 35, sideDamage: 22, projectiles: 3, pierce: 2, speed: 475, radius: 23 },
+    };
+    return table[lv];
+  }
+  // Homing Missiles — steady multi-target auto-lock damage traded for dodge focus
+  const table: Record<number, WeaponTuning> = {
+    1: { cooldown: 0.28, damage: 15, sideDamage: 15, projectiles: 2, pierce: 0, speed: 430, radius: 5 },
+    2: { cooldown: 0.28, damage: 15.5, sideDamage: 15.5, projectiles: 3, pierce: 0, speed: 430, radius: 5 },
+    3: { cooldown: 0.28, damage: 16.5, sideDamage: 16.5, projectiles: 4, pierce: 0, speed: 435, radius: 5 },
+    4: { cooldown: 0.28, damage: 15.5, sideDamage: 15.5, projectiles: 6, pierce: 0, speed: 440, radius: 5 },
+  };
+  return table[lv];
+}
+
+export function computeWeaponMaxDps(weapon: WeaponId, level: number): number {
+  const t = getWeaponTuning(weapon, level);
+  const perVolley =
+    weapon === 'wave' && t.projectiles > 1
+      ? t.damage + t.sideDamage * (t.projectiles - 1)
+      : t.damage * t.projectiles;
+  return perVolley / t.cooldown;
+}
+
+const STAGE_ENEMY_HP_CURVE = [1.0, 1.38, 1.85, 2.4, 3.05] as const;
+const STAGE_BOSS_BASE_HP = [520, 820, 1180, 1620, 2150] as const;
+
+/**
+ * Keeps Stage 1 enemy HP at exact 1.0x baseline while scaling Stages 2-5
+ * to keep pace with Lv. 2-4 weapon upgrades and Wingmen.
+ */
+export function getStageEnemyHpScale(
+  stageNumber: number,
+  difficulty: Difficulty,
+  loop: number
+): number {
+  const idx = Math.max(0, Math.min(STAGE_ENEMY_HP_CURVE.length - 1, stageNumber - 1));
+  const diffMult = DIFFICULTY_CONFIGS[difficulty].enemyHpMult;
+  const loopScale = 1 + Math.max(0, loop - 1) * 0.35;
+  return STAGE_ENEMY_HP_CURVE[idx] * diffMult * loopScale;
+}
+
+export function getStageBossBaseHp(
+  stageNumber: number,
+  difficulty: Difficulty,
+  loop: number
+): number {
+  const idx = Math.max(0, Math.min(STAGE_BOSS_BASE_HP.length - 1, stageNumber - 1));
+  const diffMult = DIFFICULTY_CONFIGS[difficulty].enemyHpMult;
+  const loopScale = 1 + Math.max(0, loop - 1) * 0.48;
+  return STAGE_BOSS_BASE_HP[idx] * diffMult * loopScale;
+}
+
+/**
+ * Prevents top-border spawn camping: enemies cannot be damaged or locked onto
+ * until they have visibly entered the playfield.
+ */
+export function isEnemyOnScreenTargetable(
+  x: number,
+  y: number,
+  playfieldWidth: number,
+  playfieldHeight: number,
+  minTopY = ENEMY_VULNERABLE_TOP_Y
+): boolean {
+  return y >= minTopY && y <= playfieldHeight - 8 && x >= 10 && x <= playfieldWidth - 10;
+}
+
+
