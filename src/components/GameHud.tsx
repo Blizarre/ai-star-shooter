@@ -2,6 +2,7 @@ import { Music, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { STAGES, WEAPON_LIST } from '../game/constants';
 import type { HudSnapshot, WeaponId } from '../game/types';
 import {
+  ArcadeCoinIcon,
   EmpBombIcon,
   HullCoreIcon,
   ScrapGearIcon,
@@ -13,6 +14,7 @@ interface GameHudProps {
   hud: HudSnapshot;
   onSelectWeapon: (w: WeaponId) => void;
   onTriggerEmp: () => void;
+  onInsertCoin: () => void;
   onToggleMute: () => void;
   onToggleMusicMute: () => void;
   onTogglePause: () => void;
@@ -23,6 +25,7 @@ export function GameHud({
   hud,
   onSelectWeapon,
   onTriggerEmp,
+  onInsertCoin,
   onToggleMute,
   onToggleMusicMute,
   onTogglePause,
@@ -51,6 +54,35 @@ export function GameHud({
           <div className="text-[11px] font-semibold text-slate-300 tracking-wide">
             Stage {hud.stageNumber}: {hud.stageName}
             {hud.loop > 1 ? ` · Loop ${hud.loop}` : ''}
+          </div>
+          <div className="mt-1 pt-1.5 border-t border-slate-700/80 flex items-center justify-between gap-2 pointer-events-auto">
+            <div className="flex items-center gap-1.5" aria-label={`Lives ${hud.lives} of ${hud.maxLives}`}>
+              <ArcadeCoinIcon className="w-3.5 h-3.5 shrink-0" />
+              <span
+                className="font-pixel text-[9px] text-amber-300 whitespace-nowrap"
+                data-testid="hud-lives"
+              >
+                LIVES ×{hud.lives}
+              </span>
+            </div>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.lives >= hud.maxLives}
+              aria-label="Insert coin to add life"
+              title="Insert Coin (+1 Life) [C]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onInsertCoin();
+              }}
+              className={`px-1.5 py-0.5 font-pixel text-[8px] border transition-colors whitespace-nowrap ${
+                hud.lives >= hud.maxLives
+                  ? 'bg-[#0B1226] border-slate-700 text-slate-500 cursor-not-allowed'
+                  : 'bg-[#2A1B05]/95 hover:bg-[#3F2908] border-amber-400 text-amber-200 cursor-pointer'
+              }`}
+            >
+              {hud.lives >= hud.maxLives ? 'MAX' : '+COIN [C]'}
+            </button>
           </div>
         </div>
 

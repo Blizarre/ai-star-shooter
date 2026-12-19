@@ -7,6 +7,7 @@ import {
   WEAPON_MAP,
 } from './constants';
 import type {
+  BossId,
   Difficulty,
   HighScoreEntry,
   ShopItemId,
@@ -434,5 +435,77 @@ export function isEnemyOnScreenTargetable(
 ): boolean {
   return y >= minTopY && y <= playfieldHeight - 8 && x >= 10 && x <= playfieldWidth - 10;
 }
+
+export const MAX_ARCADE_LIVES = 9;
+export const CONTINUE_COUNTDOWN_SECONDS = 9;
+
+/**
+ * Inserts one arcade coin to grant +1 life up to the cabinet cap (9).
+ */
+export function addArcadeCoin(
+  currentLives: number,
+  maxLives = MAX_ARCADE_LIVES
+): { nextLives: number; added: boolean } {
+  const clamped = Math.max(0, Math.floor(currentLives));
+  if (clamped >= maxLives) {
+    return { nextLives: maxLives, added: false };
+  }
+  return { nextLives: clamped + 1, added: true };
+}
+
+/**
+ * Determines whether losing the active ship deploys a reserve life
+ * or enters the classic 9-second arcade CONTINUE? countdown.
+ */
+export function resolveShipDestruction(
+  currentLives: number
+): { nextLives: number; action: 'respawn' | 'continue' } {
+  const remaining = Math.max(0, Math.floor(currentLives) - 1);
+  if (remaining > 0) {
+    return { nextLives: remaining, action: 'respawn' };
+  }
+  return { nextLives: 0, action: 'continue' };
+}
+
+export function isOneCoinClear(outcome: 'victory' | 'defeat', coinsUsed: number): boolean {
+  return outcome === 'victory' && coinsUsed <= 1;
+}
+
+/**
+ * Stage 1 Boss (Ironclad Bastion) keeps its central dreadnought hull invincible
+ * behind armored shielding until both Left and Right Wing Cannons are destroyed.
+ */
+export function isBossCoreInvincible(
+  bossId: BossId,
+  parts: ReadonlyArray<{ alive: boolean }>
+): boolean {
+  return bossId === 'bastion' && parts.some((part) => part.alive);
+}
+
+export const PLAYER_SHIP_LENGTH = 60;
+/**
+ * Lifts the starfighter one ship length (+ small breathing gap) above the touch
+ * contact point on phones/tablets so the player's fingertip never obscures the ship.
+ */
+export const TOUCH_POINTER_Y_OFFSET = 64;
+
+export function mapPointerToPlayfieldTarget(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  playfieldWidth: number,
+  playfieldHeight: number,
+  pointerType: string
+): { x: number; y: number } | null {
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const nx = ((clientX - rect.left) / rect.width) * playfieldWidth;
+  const rawNy = ((clientY - rect.top) / rect.height) * playfieldHeight;
+  const ny = pointerType === 'touch' ? rawNy - TOUCH_POINTER_Y_OFFSET : rawNy;
+  return {
+    x: Math.max(20, Math.min(playfieldWidth - 20, nx)),
+    y: Math.max(54, Math.min(playfieldHeight - 30, ny)),
+  };
+}
+
 
 

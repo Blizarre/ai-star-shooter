@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addArcadeCoin,
   applyShopPurchase,
   BIOME_LANDMARK_CYCLE,
   canBuyShopItem,
@@ -19,10 +20,16 @@ import {
   getStageEnemyHpScale,
   getWeaponTuning,
   insertHighScore,
+  isBossCoreInvincible,
   isEnemyOnScreenTargetable,
+  isOneCoinClear,
+  mapPointerToPlayfieldTarget,
+  MAX_ARCADE_LIVES,
   pointToSegmentDistSq,
   resolveBiomeTileSlot,
+  resolveShipDestruction,
   sanitizeInitials,
+  TOUCH_POINTER_Y_OFFSET,
 } from './rules';
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, SEED_HIGH_SCORES } from './constants';
 import { ChiptuneAudio, TRACKS, type MusicTrack } from './audio';
@@ -281,7 +288,99 @@ test('16-bit soundtrack arrangements have 8 full 64-step multi-layer tracks and 
   audio.sfxShoot('vulcan');
   audio.sfxExplosion(true);
   audio.sfxBossWarning();
+  audio.sfxCoinInsert();
+  audio.sfxContinueTick(5);
   audio.stopMusic();
+});
+
+test('Arcade coin insertion caps at 9 lives, triggers reserve respawn vs CONTINUE?, and tracks 1CC', () => {
+  assert.equal(MAX_ARCADE_LIVES, 9);
+  assert.deepEqual(addArcadeCoin(1), { nextLives: 2, added: true });
+  assert.deepEqual(addArcadeCoin(8), { nextLives: 9, added: true });
+  assert.deepEqual(addArcadeCoin(9), { nextLives: 9, added: false });
+
+  // Reserve life remaining -> immediate respawn; last life lost -> CONTINUE? countdown
+  assert.deepEqual(resolveShipDestruction(3), { nextLives: 2, action: 'respawn' });
+  assert.deepEqual(resolveShipDestruction(2), { nextLives: 1, action: 'respawn' });
+  assert.deepEqual(resolveShipDestruction(1), { nextLives: 0, action: 'continue' });
+
+  // 1-Coin Clear badge only on victory with 1 coin
+  assert.equal(isOneCoinClear('victory', 1), true);
+  assert.equal(isOneCoinClear('victory', 2), false);
+  assert.equal(isOneCoinClear('defeat', 1), false);
+});
+
+test('Ironclad Bastion dreadnought core stays invincible until both wing guns are destroyed', () => {
+  assert.equal(isBossCoreInvincible('bastion', [{ alive: true }, { alive: true }]), true);
+  assert.equal(isBossCoreInvincible('bastion', [{ alive: false }, { alive: true }]), true);
+  assert.equal(isBossCoreInvincible('bastion', [{ alive: true }, { alive: false }]), true);
+  assert.equal(isBossCoreInvincible('bastion', [{ alive: false }, { alive: false }]), false);
+
+  // Other bosses remain directly damageable
+  assert.equal(isBossCoreInvincible('driller', [{ alive: true }]), false);
+  assert.equal(isBossCoreInvincible('aegis9', [{ alive: true }]), false);
+  assert.equal(isBossCoreInvincible('vespera', [{ alive: true }]), false);
+});
+
+test('Touch pointer places ship one ship length above finger while mouse stays 1:1', () => {
+  const rect = { left: 0, top: 0, width: PLAYFIELD_WIDTH, height: PLAYFIELD_HEIGHT };
+
+  // Mouse stays directly on the cursor
+  const mouseTarget = mapPointerToPlayfieldTarget(
+    270,
+    500,
+    rect,
+    PLAYFIELD_WIDTH,
+    PLAYFIELD_HEIGHT,
+    'mouse'
+  );
+  assert.deepEqual(mouseTarget, { x: 270, y: 500 });
+
+  // Touch lifts ship directly above the finger by ~1 ship length (64px)
+  const touchTarget = mapPointerToPlayfieldTarget(
+    270,
+    500,
+    rect,
+    PLAYFIELD_WIDTH,
+    PLAYFIELD_HEIGHT,
+    'touch'
+  );
+  assert.deepEqual(touchTarget, { x: 270, y: 500 - TOUCH_POINTER_Y_OFFSET });
+
+  // Top edge clamps cleanly inside playfield bounds even with offset
+  const topTouch = mapPointerToPlayfieldTarget(
+    270,
+    40,
+    rect,
+    PLAYFIELD_WIDTH,
+    PLAYFIELD_HEIGHT,
+    'touch'
+  );
+  assert.deepEqual(topTouch, { x: 270, y: 54 });
+
+  // Dragging below canvas bottom (with pointer capture on tall phones) reaches bottom margin
+  const belowBottomTouch = mapPointerToPlayfieldTarget(
+    270,
+    PLAYFIELD_HEIGHT + 80,
+    rect,
+    PLAYFIELD_WIDTH,
+    PLAYFIELD_HEIGHT,
+    'touch'
+  );
+  assert.deepEqual(belowBottomTouch, { x: 270, y: PLAYFIELD_HEIGHT - 30 });
+
+  // Zero-sized rect returns null safely
+  assert.equal(
+    mapPointerToPlayfieldTarget(
+      100,
+      100,
+      { left: 0, top: 0, width: 0, height: 0 },
+      PLAYFIELD_WIDTH,
+      PLAYFIELD_HEIGHT,
+      'touch'
+    ),
+    null
+  );
 });
 
 

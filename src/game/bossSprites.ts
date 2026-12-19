@@ -17,6 +17,7 @@ export interface BossSpriteSet {
   vesperaQueen: HTMLCanvasElement;
   vesperaQueenPhase3: HTMLCanvasElement;
   vesperaDrone: HTMLCanvasElement;
+  vesperaDroneHitFlash: HTMLCanvasElement;
 }
 
 function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -526,21 +527,66 @@ function buildVesperaQueen(phase3: boolean): HTMLCanvasElement {
 }
 
 function buildVesperaDrone(): HTMLCanvasElement {
-  // Logical 14x12 -> 28x24 detailed neon-lime shield drone
-  const [c, ctx] = createCanvas(28, 24);
-  px(ctx, 3, 2, 8, 8, '#0A170B');
-  px(ctx, 1, 4, 12, 4, '#0A170B');
-  // Four lime insectoid wings
-  px(ctx, 2, 2, 3, 3, '#84CC16');
-  px(ctx, 9, 2, 3, 3, '#84CC16');
-  px(ctx, 2, 7, 3, 3, '#65A30D');
-  px(ctx, 9, 7, 3, 3, '#65A30D');
-  px(ctx, 2, 2, 2, 1, '#BEF264');
-  px(ctx, 10, 2, 2, 1, '#BEF264');
-  // Central purple-magenta drone core
-  px(ctx, 4, 3, 6, 6, '#581C87');
-  px(ctx, 5, 4, 4, 4, '#E879F9');
-  px(ctx, 6, 5, 2, 2, '#FFFFFF');
+  // Logical 19x17 -> 38x34 high-detail 16-bit biomechanical wasp shield drone
+  const [c, ctx] = createCanvas(38, 34);
+
+  // Dark crisp silhouette outline
+  px(ctx, 1, 2, 6, 5, '#070E07');
+  px(ctx, 12, 2, 6, 5, '#070E07');
+  px(ctx, 2, 9, 5, 5, '#070E07');
+  px(ctx, 12, 9, 5, 5, '#070E07');
+  px(ctx, 6, 2, 7, 13, '#090414');
+  px(ctx, 4, 5, 11, 7, '#090414');
+  px(ctx, 7, 14, 2, 3, '#090414');
+  px(ctx, 10, 14, 2, 3, '#090414');
+
+  // Four swept iridescent neon-lime insectoid wings with vein ribs
+  // Upper pair
+  px(ctx, 2, 3, 5, 3, '#4D7C0F');
+  px(ctx, 12, 3, 5, 3, '#4D7C0F');
+  px(ctx, 2, 3, 4, 2, '#84CC16');
+  px(ctx, 13, 3, 4, 2, '#84CC16');
+  px(ctx, 2, 3, 2, 1, '#D9F99D');
+  px(ctx, 15, 3, 2, 1, '#D9F99D');
+  // Lower pair
+  px(ctx, 3, 10, 4, 3, '#3F6212');
+  px(ctx, 12, 10, 4, 3, '#3F6212');
+  px(ctx, 3, 10, 3, 2, '#65A30D');
+  px(ctx, 13, 10, 3, 2, '#65A30D');
+  px(ctx, 3, 10, 2, 1, '#BEF264');
+  px(ctx, 14, 10, 2, 1, '#BEF264');
+
+  // Armored metallic-violet biomechanical thorax + gold shoulder plates
+  px(ctx, 7, 3, 5, 11, '#334155');
+  px(ctx, 6, 5, 7, 7, '#581C87');
+  px(ctx, 7, 4, 5, 8, '#7E22CE');
+  px(ctx, 5, 6, 2, 4, '#D97706');
+  px(ctx, 12, 6, 2, 4, '#D97706');
+  px(ctx, 5, 6, 1, 2, '#FDE047');
+  px(ctx, 13, 6, 1, 2, '#FDE047');
+
+  // Twin forward stinger barrels
+  px(ctx, 7, 13, 2, 3, '#94A3B8');
+  px(ctx, 10, 13, 2, 3, '#94A3B8');
+  px(ctx, 7, 15, 1, 1, '#BEF264');
+  px(ctx, 11, 15, 1, 1, '#BEF264');
+
+  // Luminous golden-cyan central hive sensor eye
+  px(ctx, 8, 6, 3, 4, '#090414');
+  px(ctx, 8, 6, 3, 3, '#22D3EE');
+  px(ctx, 9, 7, 1, 2, '#FFFFFF');
+  px(ctx, 9, 4, 1, 1, '#FDE047');
+
+  return c;
+}
+
+function buildSilhouetteFlash(src: HTMLCanvasElement): HTMLCanvasElement {
+  const [c, ctx] = createCanvas(src.width, src.height);
+  ctx.drawImage(src, 0, 0);
+  ctx.globalCompositeOperation = 'source-in';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, src.width, src.height);
+  ctx.globalCompositeOperation = 'source-over';
   return c;
 }
 
@@ -550,6 +596,7 @@ export function getBossSprites(): BossSpriteSet {
   if (cachedBossSprites) return cachedBossSprites;
   const wingLeft = buildBastionWingLeft(false);
   const wingRuinedLeft = buildBastionWingLeft(true);
+  const vesperaDrone = buildVesperaDrone();
   cachedBossSprites = {
     bastionHull: buildBastionHull(false),
     bastionHullCoreOpen: buildBastionHull(true),
@@ -566,7 +613,8 @@ export function getBossSprites(): BossSpriteSet {
     aegisPrism: buildAegisPrism(),
     vesperaQueen: buildVesperaQueen(false),
     vesperaQueenPhase3: buildVesperaQueen(true),
-    vesperaDrone: buildVesperaDrone(),
+    vesperaDrone,
+    vesperaDroneHitFlash: buildSilhouetteFlash(vesperaDrone),
   };
   return cachedBossSprites;
 }

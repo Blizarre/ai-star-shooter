@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { WEAPON_MAP } from '../game/constants';
+import { CONTINUE_COUNTDOWN_SECONDS, isOneCoinClear } from '../game/rules';
 import type { HighScoreEntry, RunSummary } from '../game/types';
+import { ArcadeCoinIcon } from './Icons';
 
 interface PauseModalProps {
   stageNumber: number;
@@ -24,7 +26,10 @@ export function PauseModal({
       aria-modal="true"
       aria-label="Game Paused"
     >
-      <div className="w-full max-w-sm bg-[#0A132C] border-2 border-cyan-400 p-6 shadow-[0_16px_44px_rgba(0,0,0,0.8)] flex flex-col gap-4">
+      <div
+        data-gamepad-menu="pause"
+        className="w-full max-w-sm bg-[#0A132C] border-2 border-cyan-400 p-6 shadow-[0_16px_44px_rgba(0,0,0,0.8)] flex flex-col gap-4"
+      >
         <div className="text-center">
           <h2 className="font-pixel text-base text-white">PAUSED</h2>
           <p className="text-xs font-semibold text-cyan-300 mt-1.5">
@@ -36,23 +41,102 @@ export function PauseModal({
           <button
             type="button"
             onClick={onResume}
-            className="w-full py-3 bg-cyan-400 hover:bg-cyan-300 text-[#060917] font-pixel text-xs border-2 border-cyan-200 cursor-pointer"
+            className="w-full py-3 bg-cyan-400 hover:bg-cyan-300 text-[#060917] font-pixel text-xs border-2 border-cyan-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-300"
           >
             RESUME
           </button>
           <button
             type="button"
             onClick={onRestart}
-            className="w-full py-2.5 bg-[#121F44] hover:bg-[#1A2D63] text-amber-300 font-pixel text-[11px] border-2 border-amber-400/60 cursor-pointer"
+            className="w-full py-2.5 bg-[#121F44] hover:bg-[#1A2D63] text-amber-300 font-pixel text-[11px] border-2 border-amber-400/60 cursor-pointer focus:outline-none focus:ring-2 focus:ring-cyan-300"
           >
             RESTART RUN
           </button>
           <button
             type="button"
             onClick={onTitle}
-            className="w-full py-2.5 bg-[#0D1631] hover:bg-[#172554] text-slate-200 font-pixel text-[11px] border-2 border-slate-600 cursor-pointer"
+            className="w-full py-2.5 bg-[#0D1631] hover:bg-[#172554] text-slate-200 font-pixel text-[11px] border-2 border-slate-600 cursor-pointer focus:outline-none focus:ring-2 focus:ring-cyan-300"
           >
             TITLE SCREEN
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ContinueModalProps {
+  countdown: number;
+  stageNumber: number;
+  stageName: string;
+  coinsUsed: number;
+  gamepadConnected?: boolean;
+  onInsertCoin: () => void;
+  onEndRun: () => void;
+}
+
+export function ContinueModal({
+  countdown,
+  stageNumber,
+  stageName,
+  coinsUsed,
+  gamepadConnected = false,
+  onInsertCoin,
+  onEndRun,
+}: ContinueModalProps) {
+  const pct = Math.max(0, Math.min(100, (countdown / CONTINUE_COUNTDOWN_SECONDS) * 100));
+
+  return (
+    <div
+      className="fixed inset-0 z-30 flex items-center justify-center bg-[#040816]/88 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Continue Arcade Run"
+    >
+      <div className="w-full max-w-sm bg-[#0A132C] border-2 border-amber-400 p-6 shadow-[0_18px_52px_rgba(0,0,0,0.9)] flex flex-col items-center gap-4 text-center">
+        <div className="font-pixel text-base sm:text-lg text-amber-300 tracking-wider">
+          CONTINUE?
+        </div>
+
+        <div
+          className={`font-pixel text-5xl leading-none py-2 hud-stroke ${
+            countdown <= 3 ? 'text-rose-400' : 'text-white'
+          }`}
+          data-testid="continue-countdown"
+        >
+          {countdown}
+        </div>
+
+        <div className="w-full h-2.5 bg-[#060917] border border-amber-500/50 overflow-hidden">
+          <div
+            className={`h-full transition-all duration-300 ${
+              countdown <= 3 ? 'bg-rose-500' : 'bg-amber-400'
+            }`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+
+        <div className="text-xs font-semibold text-slate-300">
+          Stage {stageNumber}: {stageName} · Keep weapons & upgrades
+        </div>
+
+        <button
+          type="button"
+          onClick={onInsertCoin}
+          className="w-full py-3.5 px-4 bg-amber-400 hover:bg-amber-300 active:translate-y-0.5 text-[#090D1C] font-pixel text-xs border-2 border-amber-200 shadow-[0_4px_0_#92400E] cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
+        >
+          <ArcadeCoinIcon className="w-4 h-4 shrink-0" />
+          <span>{gamepadConnected ? 'INSERT COIN [A / SEL]' : 'INSERT COIN [C]'}</span>
+        </button>
+
+        <div className="w-full flex items-center justify-between text-[11px] text-slate-400 px-0.5">
+          <span>Coins used: {coinsUsed}</span>
+          <button
+            type="button"
+            onClick={onEndRun}
+            className="font-pixel text-[9px] text-slate-300 hover:text-white underline underline-offset-4 cursor-pointer"
+          >
+            END RUN
           </button>
         </div>
       </div>
@@ -97,6 +181,7 @@ export function RunEndModal({
       aria-label={isVictory ? 'Campaign Victory' : 'Game Over'}
     >
       <div
+        data-gamepad-menu="runend"
         className={`w-full max-w-md bg-[#0A132C] border-2 ${
           isVictory ? 'border-amber-400' : 'border-rose-500'
         } p-6 shadow-[0_18px_52px_rgba(0,0,0,0.85)] flex flex-col gap-4`}
@@ -144,9 +229,17 @@ export function RunEndModal({
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-slate-300 px-1">
-          <span>Scrap Harvested: {summary.scrapEarned}G</span>
-          <span>Top Weapon: {WEAPON_MAP[summary.favoriteWeapon].shortName}</span>
+        <div className="flex items-center justify-between text-xs text-slate-300 px-1 gap-2 flex-wrap">
+          <span>Scrap: {summary.scrapEarned}G</span>
+          <span>Weapon: {WEAPON_MAP[summary.favoriteWeapon].shortName}</span>
+          <span className="flex items-center gap-1 text-amber-300 font-semibold">
+            Coins: {summary.coinsUsed}
+            {isOneCoinClear(summary.outcome, summary.coinsUsed) && (
+              <span className="font-pixel text-[8px] text-[#090D1C] bg-amber-400 px-1 py-0.5 ml-1">
+                1CC
+              </span>
+            )}
+          </span>
         </div>
 
         {/* Classic 3-Letter Arcade Leaderboard Entry */}
@@ -183,7 +276,7 @@ export function RunEndModal({
             <button
               type="button"
               onClick={onLoop2}
-              className="w-full py-3 bg-amber-400 hover:bg-amber-300 text-[#090D1C] font-pixel text-xs border-2 border-amber-200 cursor-pointer"
+              className="w-full py-3 bg-amber-400 hover:bg-amber-300 text-[#090D1C] font-pixel text-xs border-2 border-amber-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-cyan-300"
             >
               ENTER ARCADE LOOP {summary.loop + 1}
             </button>
@@ -192,7 +285,7 @@ export function RunEndModal({
             type="button"
             data-start="true"
             onClick={onPlayAgain}
-            className={`w-full py-3 font-pixel text-xs border-2 cursor-pointer ${
+            className={`w-full py-3 font-pixel text-xs border-2 cursor-pointer focus:outline-none focus:ring-2 focus:ring-cyan-300 ${
               isVictory
                 ? 'bg-cyan-400 hover:bg-cyan-300 text-[#060917] border-cyan-200'
                 : 'bg-amber-400 hover:bg-amber-300 text-[#090D1C] border-amber-200'
@@ -203,7 +296,7 @@ export function RunEndModal({
           <button
             type="button"
             onClick={onTitle}
-            className="w-full py-2.5 bg-[#0D1631] hover:bg-[#172554] text-slate-200 font-pixel text-[10px] border-2 border-slate-600 cursor-pointer"
+            className="w-full py-2.5 bg-[#0D1631] hover:bg-[#172554] text-slate-200 font-pixel text-[10px] border-2 border-slate-600 cursor-pointer focus:outline-none focus:ring-2 focus:ring-cyan-300"
           >
             TITLE SCREEN
           </button>

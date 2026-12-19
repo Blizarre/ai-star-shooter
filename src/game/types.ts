@@ -1,4 +1,4 @@
-export type GamePhase = 'title' | 'playing' | 'paused' | 'shop' | 'gameover' | 'victory';
+export type GamePhase = 'title' | 'playing' | 'paused' | 'shop' | 'continue' | 'gameover' | 'victory';
 
 export type Difficulty = 'cadet' | 'arcade' | 'ace';
 
@@ -7,6 +7,16 @@ export type WeaponId = 'vulcan' | 'plasma' | 'wave' | 'missiles';
 export type BiomeId = 'jungle' | 'sea' | 'asteroid' | 'nebula' | 'armada';
 
 export type BossId = 'bastion' | 'twins' | 'driller' | 'aegis9' | 'vespera';
+
+export type GamepadUiCommand =
+  | 'navUp'
+  | 'navDown'
+  | 'navLeft'
+  | 'navRight'
+  | 'confirm'
+  | 'cancel'
+  | 'start'
+  | 'highScores';
 
 export type ShopItemId =
   | 'vulcan'
@@ -76,6 +86,10 @@ export interface HudSnapshot {
   maxHull: number;
   shield: number;
   maxShield: number;
+  lives: number;
+  maxLives: number;
+  coinsUsed: number;
+  continueCountdown: number;
   empBombs: number;
   maxEmpBombs: number;
   activeWeapon: WeaponId;
@@ -86,6 +100,7 @@ export interface HudSnapshot {
   autoFire: boolean;
   muted: boolean;
   musicMuted: boolean;
+  gamepadConnected: boolean;
   bossWarning: boolean;
   bossWarningText: string;
   bossActive: boolean;
@@ -112,6 +127,7 @@ export interface RunSummary {
   difficulty: Difficulty;
   clearTimeSeconds: number;
   bossHpRemainingPct: number | null;
+  coinsUsed: number;
 }
 
 export interface HighScoreEntry {

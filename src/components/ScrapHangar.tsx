@@ -151,7 +151,10 @@ export function ScrapHangar({ hud, upgrades, onBuy, onLaunchNext }: ScrapHangarP
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#040816]/94 p-3 sm:p-6 overflow-y-auto">
-      <div className="w-full max-w-5xl bg-[#091129] border-2 border-cyan-400/80 shadow-[0_18px_50px_rgba(0,0,0,0.85)] flex flex-col max-h-[94vh]">
+      <div
+        data-gamepad-menu="shop"
+        className="w-full max-w-5xl bg-[#091129] border-2 border-cyan-400/80 shadow-[0_18px_50px_rgba(0,0,0,0.85)] flex flex-col max-h-[94vh]"
+      >
         {/* Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 bg-[#0D1838] border-b-2 border-cyan-500/50">
           <div>
@@ -224,7 +227,7 @@ export function ScrapHangar({ hud, upgrades, onBuy, onLaunchNext }: ScrapHangarP
               type="button"
               data-next-stage="true"
               onClick={onLaunchNext}
-              className="mt-auto w-full py-3.5 px-4 bg-amber-400 hover:bg-amber-300 active:translate-y-0.5 text-[#090D1C] font-pixel text-xs sm:text-sm border-2 border-amber-200 shadow-[0_4px_0_#92400E] cursor-pointer whitespace-nowrap"
+              className="mt-auto w-full py-3.5 px-4 bg-amber-400 hover:bg-amber-300 active:translate-y-0.5 text-[#090D1C] font-pixel text-xs sm:text-sm border-2 border-amber-200 shadow-[0_4px_0_#92400E] cursor-pointer whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-cyan-300"
             >
               LAUNCH STAGE {nextStage}
             </button>
@@ -277,7 +280,7 @@ export function ScrapHangar({ hud, upgrades, onBuy, onLaunchNext }: ScrapHangarP
                           type="button"
                           disabled={!canAfford || isMax}
                           onClick={() => onBuy(w.id)}
-                          className={`px-3 py-1.5 font-pixel text-[9px] border-2 flex items-center gap-1.5 whitespace-nowrap ${
+                          className={`px-3 py-1.5 font-pixel text-[9px] border-2 flex items-center gap-1.5 whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-amber-300 ${
                             isMax
                               ? 'bg-slate-800 border-slate-700 text-emerald-300 cursor-default'
                               : canAfford
@@ -330,7 +333,7 @@ export function ScrapHangar({ hud, upgrades, onBuy, onLaunchNext }: ScrapHangarP
                         type="button"
                         disabled={!canAfford || isMax}
                         onClick={() => onBuy(item.id)}
-                        className={`w-full py-1.5 px-2 font-pixel text-[9px] border-2 whitespace-nowrap ${
+                        className={`w-full py-1.5 px-2 font-pixel text-[9px] border-2 whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-cyan-300 ${
                           isMax
                             ? 'bg-slate-800 border-slate-700 text-emerald-300 cursor-default'
                             : canAfford

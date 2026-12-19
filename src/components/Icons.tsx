@@ -16,6 +16,17 @@ export function ScrapGearIcon({ className = 'w-5 h-5' }: { className?: string })
   );
 }
 
+export function ArcadeCoinIcon({ className = 'w-5 h-5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <circle cx="12" cy="12" r="9.5" fill="#F59E0B" stroke="#1C1003" strokeWidth="2.2" />
+      <circle cx="12" cy="12" r="6.8" fill="#FDE047" stroke="#B45309" strokeWidth="1.4" />
+      <rect x="10.8" y="7.5" width="2.4" height="9" rx="0.8" fill="#92400E" />
+      <rect x="9.6" y="8.4" width="1.2" height="2" fill="#FEF9C3" />
+    </svg>
+  );
+}
+
 export function ShieldSocketIcon({
   filled,
   className = 'w-5 h-5',

@@ -1368,6 +1368,23 @@ export class ChiptuneAudio {
     });
   }
 
+  public sfxCoinInsert(): void {
+    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    // Iconic arcade coin-slot chime: crisp B5 -> shimmering E6 harmonic ring
+    this.playSfxVoice(987.77, 987.77, 'square', 0.075, 0.12, now, 5200);
+    this.playSfxVoice(1975.53, 1975.53, 'sine', 0.075, 0.06, now, 6400);
+    this.playSfxVoice(1318.51, 1318.51, 'square', 0.24, 0.13, now + 0.072, 5600);
+    this.playSfxVoice(2637.02, 2637.02, 'triangle', 0.28, 0.08, now + 0.072, 6800);
+  }
+
+  public sfxContinueTick(secondsLeft: number): void {
+    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const freq = secondsLeft <= 3 ? 659.25 : 440;
+    this.playSfxVoice(freq, freq * 0.98, 'triangle', 0.09, 0.11, now, 3400);
+  }
+
   public sfxGameOver(): void {
     if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;

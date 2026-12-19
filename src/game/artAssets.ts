@@ -16,6 +16,45 @@ export interface FeatheredTile {
   featherHeight: number;
 }
 
+export interface BastionArtSet {
+  hull: HTMLCanvasElement;
+  hullHitFlash: HTMLCanvasElement;
+  leftWing: HTMLCanvasElement;
+  leftWingHitFlash: HTMLCanvasElement;
+  leftWingRuined: HTMLCanvasElement;
+  rightWing: HTMLCanvasElement;
+  rightWingHitFlash: HTMLCanvasElement;
+  rightWingRuined: HTMLCanvasElement;
+  width: number;
+  height: number;
+}
+
+export interface TwinArtSet {
+  castor: HTMLCanvasElement | null;
+  castorHitFlash: HTMLCanvasElement | null;
+  pollux: HTMLCanvasElement | null;
+  polluxHitFlash: HTMLCanvasElement | null;
+}
+
+export interface DrillerArtSet {
+  head: HTMLCanvasElement | null;
+  headHitFlash: HTMLCanvasElement | null;
+  segment: HTMLCanvasElement | null;
+  segmentHitFlash: HTMLCanvasElement | null;
+}
+
+export interface Aegis9ArtSet {
+  core: HTMLCanvasElement | null;
+  coreHitFlash: HTMLCanvasElement | null;
+  prism: HTMLCanvasElement | null;
+  prismHitFlash: HTMLCanvasElement | null;
+}
+
+export interface VesperaArtSet {
+  queen: HTMLCanvasElement | null;
+  queenHitFlash: HTMLCanvasElement | null;
+}
+
 export interface LoadedArtAssets {
   jungleTiles: Array<FeatheredTile | null>;
   jungleFiller: FeatheredTile | null;
@@ -28,6 +67,11 @@ export interface LoadedArtAssets {
   armadaTile: FeatheredTile | null;
   armadaFiller: FeatheredTile | null;
   heroByWeapon: Record<WeaponId, PlayerShipFrames> | null;
+  bastionBoss: BastionArtSet | null;
+  twinsBoss: TwinArtSet;
+  drillerBoss: DrillerArtSet;
+  aegis9Boss: Aegis9ArtSet;
+  vesperaBoss: VesperaArtSet;
   loadedCount: number;
   totalCount: number;
 }
@@ -56,6 +100,14 @@ const ASSET_URLS = {
   armada: '/src/assets/images/stage5_armada_tile_1797594296266.jpg',
   armadaFiller: '/src/assets/images/stage5_armada_filler_1797594698815.jpg',
   heroShip: '/src/assets/images/starx7_ship_sprite_1797594296656.jpg',
+  bastionBoss: '/src/assets/images/boss1_ironclad_bastion_1797610557151.jpg',
+  castorBoss: '/src/assets/images/boss2_castor_interceptor_1797610563561.jpg',
+  polluxBoss: '/src/assets/images/boss2_pollux_interceptor_1797610563953.jpg',
+  drillerHead: '/src/assets/images/boss3_driller_head_1797680599517.jpg',
+  drillerSegment: '/src/assets/images/boss3_driller_segment_1797680601381.jpg',
+  aegisCore: '/src/assets/images/boss4_aegis9_core_1797680602597.jpg',
+  aegisPrism: '/src/assets/images/boss4_aegis9_prism_1797680604408.jpg',
+  vesperaQueen: '/src/assets/images/boss5_vespera_queen_1797680608610.jpg',
 } as const;
 
 let cache: LoadedArtAssets | null = null;
@@ -399,6 +451,270 @@ function extractHeroShipFrames(img: HTMLImageElement): Record<WeaponId, PlayerSh
   };
 }
 
+function isStrictMagentaKey(r: number, g: number, b: number): boolean {
+  // Matches pure #FF00FF chroma key & JPEG edge compression without touching crimson/coral weapons
+  const rbDiff = Math.abs(r - b);
+  if (rbDiff > 62) return false;
+  if (r - g > 42 && b - g > 42) return true;
+  if (r > 165 && b > 165 && g < 110) return true;
+  return false;
+}
+
+function isStrictGreenKey(r: number, g: number, b: number): boolean {
+  // Matches pure #00FF00 chroma key & JPEG edge compression while preserving cyan/turquoise/gold pixels
+  if (g - r > 42 && g - b > 42) return true;
+  if (g > 155 && r < 115 && b < 115) return true;
+  return false;
+}
+
+function buildWhiteSilhouette(src: HTMLCanvasElement): HTMLCanvasElement {
+  const [c, ctx] = createOffscreen(src.width, src.height);
+  ctx.drawImage(src, 0, 0);
+  ctx.globalCompositeOperation = 'source-in';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, src.width, src.height);
+  ctx.globalCompositeOperation = 'source-over';
+  return c;
+}
+
+/**
+ * Extracts an isolated 16-bit boss sprite from a solid #FF00FF magenta or #00FF00 green
+ * chroma-key background via 4-edge BFS flood fill + enclosed key pocket sweep + 2-pass de-fringe,
+ * outputting a razor-sharp alpha-hardened offscreen canvas.
+ */
+function extractChromaKeySprite(
+  img: HTMLImageElement,
+  workSize: number,
+  spriteW: number,
+  spriteH: number,
+  padPx = 4,
+  keyMode: 'magenta' | 'green' = 'magenta'
+): HTMLCanvasElement | null {
+  const [workCanvas, wctx] = createOffscreen(workSize, workSize);
+  wctx.imageSmoothingEnabled = true;
+  wctx.imageSmoothingQuality = 'high';
+  wctx.drawImage(img, 0, 0, workSize, workSize);
+
+  const imgData = wctx.getImageData(0, 0, workSize, workSize);
+  const data = imgData.data;
+  const totalPixels = workSize * workSize;
+  const visited = new Uint8Array(totalPixels);
+  const queue = new Int32Array(totalPixels);
+  let qHead = 0;
+  let qTail = 0;
+
+  const isKeyPixel = keyMode === 'green' ? isStrictGreenKey : isStrictMagentaKey;
+
+  const tryEnqueue = (x: number, y: number) => {
+    const idx = y * workSize + x;
+    if (visited[idx]) return;
+    const o = idx * 4;
+    if (isKeyPixel(data[o], data[o + 1], data[o + 2])) {
+      visited[idx] = 1;
+      queue[qTail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < workSize; x++) {
+    tryEnqueue(x, 0);
+    tryEnqueue(x, workSize - 1);
+  }
+  for (let y = 1; y < workSize - 1; y++) {
+    tryEnqueue(0, y);
+    tryEnqueue(workSize - 1, y);
+  }
+
+  while (qHead < qTail) {
+    const idx = queue[qHead++];
+    data[idx * 4 + 3] = 0;
+    const x = idx % workSize;
+    const y = (idx - x) / workSize;
+    if (x > 0) tryEnqueue(x - 1, y);
+    if (x < workSize - 1) tryEnqueue(x + 1, y);
+    if (y > 0) tryEnqueue(x, y - 1);
+    if (y < workSize - 1) tryEnqueue(x, y + 1);
+  }
+
+  // Sweep enclosed interior key pockets (e.g. between cannons, mandibles, or armor struts)
+  for (let idx = 0; idx < totalPixels; idx++) {
+    const o = idx * 4;
+    if (data[o + 3] === 0) continue;
+    const r = data[o];
+    const g = data[o + 1];
+    const b = data[o + 2];
+    if (keyMode === 'green') {
+      if (g > 175 && r < 95 && b < 95 && g - r > 70 && g - b > 70) {
+        data[o + 3] = 0;
+      }
+    } else if (Math.abs(r - b) < 52 && r > 180 && b > 180 && g < 85) {
+      data[o + 3] = 0;
+    }
+  }
+
+  // 2-pass chroma edge de-fringe
+  for (let pass = 0; pass < 2; pass++) {
+    const toClear: number[] = [];
+    for (let y = 1; y < workSize - 1; y++) {
+      for (let x = 1; x < workSize - 1; x++) {
+        const idx = y * workSize + x;
+        const o = idx * 4;
+        if (data[o + 3] === 0) continue;
+        const touchesTransparent =
+          data[(idx - 1) * 4 + 3] === 0 ||
+          data[(idx + 1) * 4 + 3] === 0 ||
+          data[(idx - workSize) * 4 + 3] === 0 ||
+          data[(idx + workSize) * 4 + 3] === 0;
+        if (!touchesTransparent) continue;
+        const r = data[o];
+        const g = data[o + 1];
+        const b = data[o + 2];
+        if (keyMode === 'green') {
+          const greenExcess = g - (r + b) * 0.5;
+          if (g - r > 32 && g - b > 32 && greenExcess > 38) {
+            toClear.push(idx);
+          } else if (g > r + 18 && g > b + 18) {
+            data[o + 1] = Math.min(g, Math.max(r, b) + 10);
+          }
+        } else {
+          const rbDiff = Math.abs(r - b);
+          const magentaExcess = (r + b) * 0.5 - g;
+          if (rbDiff < 58 && r - g > 30 && b - g > 30 && magentaExcess > 36) {
+            toClear.push(idx);
+          } else if (rbDiff < 48 && r > g + 16 && b > g + 16) {
+            data[o] = Math.min(r, g + 8);
+            data[o + 2] = Math.min(b, g + 14);
+          }
+        }
+      }
+    }
+    for (let i = 0; i < toClear.length; i++) {
+      data[toClear[i] * 4 + 3] = 0;
+    }
+  }
+
+  let minX = workSize;
+  let minY = workSize;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < workSize; y++) {
+    for (let x = 0; x < workSize; x++) {
+      if (data[(y * workSize + x) * 4 + 3] > 20) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX <= minX || maxY <= minY) return null;
+
+  wctx.putImageData(imgData, 0, 0);
+
+  const cropW = maxX - minX + 1;
+  const cropH = maxY - minY + 1;
+  const maxDrawW = Math.max(1, spriteW - padPx * 2);
+  const maxDrawH = Math.max(1, spriteH - padPx * 2);
+  const scale = Math.min(maxDrawW / cropW, maxDrawH / cropH);
+  const drawW = Math.round(cropW * scale);
+  const drawH = Math.round(cropH * scale);
+  const drawX = Math.round((spriteW - drawW) / 2);
+  const drawY = Math.round((spriteH - drawH) / 2);
+
+  const [out, octx] = createOffscreen(spriteW, spriteH);
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
+  octx.drawImage(workCanvas, minX, minY, cropW, cropH, drawX, drawY, drawW, drawH);
+
+  const oData = octx.getImageData(0, 0, spriteW, spriteH);
+  for (let i = 0; i < oData.data.length; i += 4) {
+    const a = oData.data[i + 3];
+    if (a < 95) {
+      oData.data[i + 3] = 0;
+    } else if (a < 235) {
+      oData.data[i + 3] = 255;
+    }
+  }
+  octx.putImageData(oData, 0, 0);
+  return out;
+}
+
+/**
+ * Slices the extracted Ironclad Bastion dreadnought into seamless modular pieces:
+ * central battleship hull + independent destructible Left/Right swept gun-wings
+ * + battle-charred broken wing-root stubs + white silhouette hit-flash layers.
+ */
+function extractBastionBossArt(img: HTMLImageElement): BastionArtSet | null {
+  const width = 244;
+  const height = 214;
+  const full = extractChromaKeySprite(img, 512, width, height, 3);
+  if (!full) return null;
+
+  const leftCutX = Math.round(width * 0.305);
+  const rightCutX = Math.round(width * 0.695);
+  const wingCutY = Math.round(height * 0.565);
+
+  const [hull, hctx] = createOffscreen(width, height);
+  const [leftWing, lctx] = createOffscreen(width, height);
+  const [rightWing, rctx] = createOffscreen(width, height);
+
+  // Full copy to hull, then carve out left & right upper wing regions
+  hctx.drawImage(full, 0, 0);
+  hctx.clearRect(0, 0, leftCutX, wingCutY);
+  hctx.clearRect(rightCutX, 0, width - rightCutX, wingCutY);
+
+  // Copy exact matching left & right gun-wing silhouettes (zero seam!)
+  lctx.drawImage(full, 0, 0, leftCutX, wingCutY, 0, 0, leftCutX, wingCutY);
+  rctx.drawImage(full, rightCutX, 0, width - rightCutX, wingCutY, rightCutX, 0, width - rightCutX, wingCutY);
+
+  const buildRuinedStub = (side: 'left' | 'right'): HTMLCanvasElement => {
+    const [stub, sctx] = createOffscreen(width, height);
+    const stubW = 16;
+    const sx = side === 'left' ? leftCutX - stubW : rightCutX;
+    sctx.drawImage(side === 'left' ? leftWing : rightWing, sx, 0, stubW, wingCutY, sx, 0, stubW, wingCutY);
+
+    // Darken torn metal & carve jagged blast silhouette along outer tear edge
+    const sData = sctx.getImageData(0, 0, width, height);
+    const d = sData.data;
+    for (let y = 0; y < wingCutY; y++) {
+      const jag = ((y * 7) % 11) + ((y * 3) % 5);
+      for (let x = sx; x < sx + stubW; x++) {
+        const idx = (y * width + x) * 4;
+        if (d[idx + 3] === 0) continue;
+        const distFromHull = side === 'left' ? leftCutX - x : x - rightCutX;
+        const tearLimit = 6 + (jag % 9);
+        if (distFromHull > tearLimit) {
+          d[idx + 3] = 0;
+        } else if (distFromHull >= tearLimit - 2) {
+          // Glowing charred blast rim
+          d[idx] = 234;
+          d[idx + 1] = 88;
+          d[idx + 2] = 12;
+        } else {
+          // Scorched dark gunmetal
+          d[idx] = Math.round(d[idx] * 0.38);
+          d[idx + 1] = Math.round(d[idx + 1] * 0.36);
+          d[idx + 2] = Math.round(d[idx + 2] * 0.42);
+        }
+      }
+    }
+    sctx.putImageData(sData, 0, 0);
+    return stub;
+  };
+
+  return {
+    hull,
+    hullHitFlash: buildWhiteSilhouette(hull),
+    leftWing,
+    leftWingHitFlash: buildWhiteSilhouette(leftWing),
+    leftWingRuined: buildRuinedStub('left'),
+    rightWing,
+    rightWingHitFlash: buildWhiteSilhouette(rightWing),
+    rightWingRuined: buildRuinedStub('right'),
+    width,
+    height,
+  };
+}
+
 function loadImageAsset(url: string, onReady: (img: HTMLImageElement) => void): void {
   const img = new Image();
   img.decoding = 'async';
@@ -449,6 +765,14 @@ export function preloadBiomeAssets(biome: BiomeId): void {
       );
       state.loadedCount++;
     });
+
+    loadImageAsset(ASSET_URLS.bastionBoss, (img) => {
+      const bastion = extractBastionBossArt(img);
+      if (bastion) {
+        state.bastionBoss = bastion;
+      }
+      state.loadedCount++;
+    });
   } else if (biome === 'sea') {
     ASSET_URLS.sea.forEach((url, index) => {
       loadImageAsset(url, (img) => {
@@ -475,6 +799,24 @@ export function preloadBiomeAssets(biome: BiomeId): void {
       );
       state.loadedCount++;
     });
+
+    loadImageAsset(ASSET_URLS.castorBoss, (img) => {
+      const castor = extractChromaKeySprite(img, 384, 104, 106, 2);
+      if (castor) {
+        state.twinsBoss.castor = castor;
+        state.twinsBoss.castorHitFlash = buildWhiteSilhouette(castor);
+      }
+      state.loadedCount++;
+    });
+
+    loadImageAsset(ASSET_URLS.polluxBoss, (img) => {
+      const pollux = extractChromaKeySprite(img, 384, 104, 106, 2);
+      if (pollux) {
+        state.twinsBoss.pollux = pollux;
+        state.twinsBoss.polluxHitFlash = buildWhiteSilhouette(pollux);
+      }
+      state.loadedCount++;
+    });
   } else if (biome === 'asteroid') {
     loadImageAsset(ASSET_URLS.asteroid, (img) => {
       state.asteroidTile = buildFeatheredTile(
@@ -497,6 +839,24 @@ export function preloadBiomeAssets(biome: BiomeId): void {
         TILE_FEATHER_PX,
         'rgba(6, 4, 16, 0.10)'
       );
+      state.loadedCount++;
+    });
+
+    loadImageAsset(ASSET_URLS.drillerHead, (img) => {
+      const head = extractChromaKeySprite(img, 384, 112, 112, 2, 'magenta');
+      if (head) {
+        state.drillerBoss.head = head;
+        state.drillerBoss.headHitFlash = buildWhiteSilhouette(head);
+      }
+      state.loadedCount++;
+    });
+
+    loadImageAsset(ASSET_URLS.drillerSegment, (img) => {
+      const seg = extractChromaKeySprite(img, 320, 76, 84, 2, 'magenta');
+      if (seg) {
+        state.drillerBoss.segment = seg;
+        state.drillerBoss.segmentHitFlash = buildWhiteSilhouette(seg);
+      }
       state.loadedCount++;
     });
   } else if (biome === 'nebula') {
@@ -523,6 +883,24 @@ export function preloadBiomeAssets(biome: BiomeId): void {
       );
       state.loadedCount++;
     });
+
+    loadImageAsset(ASSET_URLS.aegisCore, (img) => {
+      const core = extractChromaKeySprite(img, 448, 156, 156, 2, 'green');
+      if (core) {
+        state.aegis9Boss.core = core;
+        state.aegis9Boss.coreHitFlash = buildWhiteSilhouette(core);
+      }
+      state.loadedCount++;
+    });
+
+    loadImageAsset(ASSET_URLS.aegisPrism, (img) => {
+      const prism = extractChromaKeySprite(img, 256, 46, 60, 2, 'green');
+      if (prism) {
+        state.aegis9Boss.prism = prism;
+        state.aegis9Boss.prismHitFlash = buildWhiteSilhouette(prism);
+      }
+      state.loadedCount++;
+    });
   } else if (biome === 'armada') {
     loadImageAsset(ASSET_URLS.armada, (img) => {
       state.armadaTile = buildFeatheredTile(
@@ -547,6 +925,15 @@ export function preloadBiomeAssets(biome: BiomeId): void {
       );
       state.loadedCount++;
     });
+
+    loadImageAsset(ASSET_URLS.vesperaQueen, (img) => {
+      const queen = extractChromaKeySprite(img, 512, 184, 184, 3, 'green');
+      if (queen) {
+        state.vesperaBoss.queen = queen;
+        state.vesperaBoss.queenHitFlash = buildWhiteSilhouette(queen);
+      }
+      state.loadedCount++;
+    });
   }
 }
 
@@ -554,7 +941,7 @@ export function getArtAssets(): LoadedArtAssets {
   if (cache) return cache;
 
   const totalCount =
-    ASSET_URLS.jungle.length + ASSET_URLS.sea.length + 9; // 5 fillers + 3 space landmarks + heroShip
+    ASSET_URLS.jungle.length + ASSET_URLS.sea.length + 17; // 5 fillers + 3 space landmarks + heroShip + 8 boss sprites
 
   cache = {
     jungleTiles: ASSET_URLS.jungle.map(() => null),
@@ -568,6 +955,29 @@ export function getArtAssets(): LoadedArtAssets {
     armadaTile: null,
     armadaFiller: null,
     heroByWeapon: null,
+    bastionBoss: null,
+    twinsBoss: {
+      castor: null,
+      castorHitFlash: null,
+      pollux: null,
+      polluxHitFlash: null,
+    },
+    drillerBoss: {
+      head: null,
+      headHitFlash: null,
+      segment: null,
+      segmentHitFlash: null,
+    },
+    aegis9Boss: {
+      core: null,
+      coreHitFlash: null,
+      prism: null,
+      prismHitFlash: null,
+    },
+    vesperaBoss: {
+      queen: null,
+      queenHitFlash: null,
+    },
     loadedCount: 0,
     totalCount,
   };

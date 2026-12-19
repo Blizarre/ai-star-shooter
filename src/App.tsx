@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { ScrapHangar } from './components/ScrapHangar';
-import { HighScoresModal, PauseModal, RunEndModal } from './components/StatusModal';
+import { ContinueModal, HighScoresModal, PauseModal, RunEndModal } from './components/StatusModal';
 import { TitleScreen } from './components/TitleScreen';
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, STAGES } from './game/constants';
 import { StarXEngine } from './game/engine';
@@ -9,10 +9,12 @@ import {
   createInitialUpgrades,
   insertHighScore,
   loadHighScores,
+  MAX_ARCADE_LIVES,
   saveHighScores,
 } from './game/rules';
 import type {
   Difficulty,
+  GamepadUiCommand,
   HighScoreEntry,
   HudSnapshot,
   RunSummary,
@@ -20,6 +22,37 @@ import type {
   UpgradeState,
   WeaponId,
 } from './game/types';
+
+const DIFFICULTY_ORDER: Difficulty[] = ['cadet', 'arcade', 'ace'];
+
+function moveGamepadFocus(menuName: string, delta: number): HTMLButtonElement | null {
+  const root = document.querySelector(`[data-gamepad-menu="${menuName}"]`);
+  if (!root) return null;
+  const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+  if (buttons.length === 0) return null;
+  const activeIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  const nextIdx =
+    activeIdx < 0
+      ? delta >= 0
+        ? 0
+        : buttons.length - 1
+      : (activeIdx + delta + buttons.length) % buttons.length;
+  const target = buttons[nextIdx];
+  target.focus();
+  target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  return target;
+}
+
+function clickFocusedMenuButton(menuName: string): boolean {
+  const root = document.querySelector(`[data-gamepad-menu="${menuName}"]`);
+  if (!root) return false;
+  const active = document.activeElement;
+  if (active instanceof HTMLButtonElement && !active.disabled && root.contains(active)) {
+    active.click();
+    return true;
+  }
+  return false;
+}
 
 function makeDefaultHud(highScore: number): HudSnapshot {
   return {
@@ -42,6 +75,10 @@ function makeDefaultHud(highScore: number): HudSnapshot {
     maxHull: 4,
     shield: 1,
     maxShield: 1,
+    lives: 1,
+    maxLives: MAX_ARCADE_LIVES,
+    coinsUsed: 1,
+    continueCountdown: 0,
     empBombs: 3,
     maxEmpBombs: 5,
     activeWeapon: 'vulcan',
@@ -52,6 +89,7 @@ function makeDefaultHud(highScore: number): HudSnapshot {
     autoFire: true,
     muted: false,
     musicMuted: false,
+    gamepadConnected: false,
     bossWarning: false,
     bossWarningText: '',
     bossActive: false,
@@ -79,6 +117,7 @@ export default function App() {
 
   const onHudUpdateRef = useRef<(snap: HudSnapshot) => void>(() => {});
   const onRunEndRef = useRef<(sum: RunSummary) => void>(() => {});
+  const onGamepadUiCommandRef = useRef<(cmd: GamepadUiCommand) => void>(() => {});
   const lastUpgradesVersionRef = useRef<number>(-1);
 
   onHudUpdateRef.current = (snap: HudSnapshot) => {
@@ -101,6 +140,83 @@ export default function App() {
     setRunSummary(summary);
   };
 
+  onGamepadUiCommandRef.current = (cmd: GamepadUiCommand) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    if (showHighScores) {
+      if (cmd === 'cancel' || cmd === 'confirm' || cmd === 'highScores' || cmd === 'start') {
+        setShowHighScores(false);
+      }
+      return;
+    }
+
+    const phase = engine.getPhase();
+    if (phase === 'title') {
+      if (cmd === 'navLeft' || cmd === 'navRight') {
+        const curIdx = DIFFICULTY_ORDER.indexOf(hud.difficulty);
+        const nextIdx =
+          (curIdx + (cmd === 'navRight' ? 1 : -1) + DIFFICULTY_ORDER.length) %
+          DIFFICULTY_ORDER.length;
+        engine.setDifficulty(DIFFICULTY_ORDER[nextIdx]);
+      } else if (cmd === 'start' || cmd === 'confirm') {
+        setShowHighScores(false);
+        setRunSummary(null);
+        engine.startNewRun();
+      } else if (cmd === 'highScores') {
+        setShowHighScores(true);
+      }
+    } else if (phase === 'continue') {
+      if (cmd === 'confirm' || cmd === 'start') {
+        engine.insertCoin();
+      } else if (cmd === 'cancel') {
+        engine.declineContinue();
+      }
+    } else if (phase === 'paused') {
+      if (cmd === 'start' || cmd === 'cancel') {
+        engine.resume();
+      } else if (cmd === 'navUp' || cmd === 'navLeft') {
+        moveGamepadFocus('pause', -1);
+      } else if (cmd === 'navDown' || cmd === 'navRight') {
+        moveGamepadFocus('pause', 1);
+      } else if (cmd === 'confirm') {
+        if (!clickFocusedMenuButton('pause')) {
+          engine.resume();
+        }
+      }
+    } else if (phase === 'shop') {
+      if (cmd === 'start') {
+        setRunSummary(null);
+        engine.launchNextStage();
+      } else if (cmd === 'navUp' || cmd === 'navLeft') {
+        moveGamepadFocus('shop', -1);
+      } else if (cmd === 'navDown' || cmd === 'navRight') {
+        moveGamepadFocus('shop', 1);
+      } else if (cmd === 'confirm') {
+        if (!clickFocusedMenuButton('shop')) {
+          moveGamepadFocus('shop', 1);
+        }
+      }
+    } else if (phase === 'gameover' || phase === 'victory') {
+      if (cmd === 'start') {
+        setRunSummary(null);
+        engine.startNewRun();
+      } else if (cmd === 'cancel') {
+        setRunSummary(null);
+        engine.goToTitle();
+      } else if (cmd === 'navUp' || cmd === 'navLeft') {
+        moveGamepadFocus('runend', -1);
+      } else if (cmd === 'navDown' || cmd === 'navRight') {
+        moveGamepadFocus('runend', 1);
+      } else if (cmd === 'confirm') {
+        if (!clickFocusedMenuButton('runend')) {
+          setRunSummary(null);
+          engine.startNewRun();
+        }
+      }
+    }
+  };
+
   // Mount canvas engine exactly once; never tear down on HUD updates
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -109,17 +225,23 @@ export default function App() {
     document.body.dataset.state = 'title';
     document.body.dataset.stage = '1';
     document.body.dataset.biome = 'jungle';
+    document.body.dataset.gamepad = 'none';
 
     const engine = new StarXEngine(canvas, {
       onHudUpdate: (snap) => onHudUpdateRef.current(snap),
       onRunEnd: (sum) => onRunEndRef.current(sum),
+      onGamepadUiCommand: (cmd) => onGamepadUiCommandRef.current(cmd),
     });
     engineRef.current = engine;
     engine.startLoop();
 
-    // Support ?autostart=1, ?stage=1..5, ?boss=1, and ?shop=1 query parameters
+    // Support ?autostart=1, ?stage=1..5, ?boss=1, ?shop=1, and ?continue=1 query parameters
     const params = new URLSearchParams(window.location.search);
-    if (params.get('shop') === '1') {
+    if (params.get('continue') === '1') {
+      const stageParam = Number(params.get('stage') || '1');
+      const stage = Number.isFinite(stageParam) ? Math.max(1, Math.min(5, stageParam)) : 1;
+      engine.openContinueForStage(stage);
+    } else if (params.get('shop') === '1') {
       engine.openShopForStage(1, 720);
     } else if (params.get('autostart') === '1') {
       const stageParam = Number(params.get('stage') || '1');
@@ -153,16 +275,24 @@ export default function App() {
     const onVisibilityChange = () => {
       if (document.hidden) engine.clearInputs();
     };
+    const onGamepadChange = () => {
+      engine.syncGamepadConnection();
+    };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('gamepadconnected', onGamepadChange);
+    window.addEventListener('gamepaddisconnected', onGamepadChange);
     document.addEventListener('visibilitychange', onVisibilityChange);
+    engine.syncGamepadConnection();
 
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('gamepadconnected', onGamepadChange);
+      window.removeEventListener('gamepaddisconnected', onGamepadChange);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       engine.destroy();
       engineRef.current = null;
@@ -188,6 +318,14 @@ export default function App() {
 
   const handleTriggerEmp = useCallback(() => {
     engineRef.current?.triggerEmp();
+  }, []);
+
+  const handleInsertCoin = useCallback(() => {
+    engineRef.current?.insertCoin();
+  }, []);
+
+  const handleDeclineContinue = useCallback(() => {
+    engineRef.current?.declineContinue();
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -282,26 +420,44 @@ export default function App() {
           aria-hidden="true"
         >
         <div className="border-2 border-slate-800 bg-[#080E22]/90 p-3 space-y-2 text-xs">
-          <div className="font-pixel text-[9px] text-amber-300">FLIGHT CONTROLS</div>
+          <div className="font-pixel text-[9px] text-amber-300">
+            {hud.gamepadConnected ? 'JOYPAD CONTROLS' : 'FLIGHT CONTROLS'}
+          </div>
           <div className="flex justify-between text-slate-300">
             <span>Move</span>
-            <span className="font-pixel text-[9px] text-white">WASD / ARROWS</span>
+            <span className="font-pixel text-[9px] text-white">
+              {hud.gamepadConnected ? 'STICK / D-PAD' : 'WASD / ARROWS'}
+            </span>
           </div>
           <div className="flex justify-between text-slate-300">
             <span>Focus Core</span>
-            <span className="font-pixel text-[9px] text-cyan-300">SHIFT</span>
+            <span className="font-pixel text-[9px] text-cyan-300">
+              {hud.gamepadConnected ? 'LT / X' : 'SHIFT'}
+            </span>
           </div>
           <div className="flex justify-between text-slate-300">
             <span>Weapons</span>
-            <span className="font-pixel text-[9px] text-amber-300">1–4 / Q E</span>
+            <span className="font-pixel text-[9px] text-amber-300">
+              {hud.gamepadConnected ? 'LB · RB' : '1–4 / Q E'}
+            </span>
           </div>
           <div className="flex justify-between text-slate-300">
             <span>EMP Nova</span>
-            <span className="font-pixel text-[9px] text-cyan-300">X / R-CLICK</span>
+            <span className="font-pixel text-[9px] text-cyan-300">
+              {hud.gamepadConnected ? 'B / Y' : 'X / R-CLICK'}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-300">
+            <span>Insert Coin</span>
+            <span className="font-pixel text-[9px] text-amber-300">
+              {hud.gamepadConnected ? 'SELECT' : 'C / 5'}
+            </span>
           </div>
           <div className="flex justify-between text-slate-300">
             <span>Pause</span>
-            <span className="font-pixel text-[9px] text-white">P / ESC</span>
+            <span className="font-pixel text-[9px] text-white">
+              {hud.gamepadConnected ? 'START' : 'P / ESC'}
+            </span>
           </div>
           </div>
         </div>
@@ -319,15 +475,27 @@ export default function App() {
               engineRef.current?.triggerEmp();
               return;
             }
-            engineRef.current?.setPointerPosition(e.clientX, e.clientY, true);
+            if (!e.isPrimary) return;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // Synthetic or unsupported pointer capture
+            }
+            engineRef.current?.setPointerPosition(e.clientX, e.clientY, true, e.pointerType);
           }}
           onPointerMove={(e) => {
+            if (!e.isPrimary) return;
             if (e.buttons > 0 || e.pointerType === 'touch') {
-              engineRef.current?.setPointerPosition(e.clientX, e.clientY, true);
+              engineRef.current?.setPointerPosition(e.clientX, e.clientY, true, e.pointerType);
             }
           }}
-          onPointerUp={() => {
-            engineRef.current?.setPointerPosition(0, 0, false);
+          onPointerUp={(e) => {
+            if (!e.isPrimary) return;
+            engineRef.current?.setPointerPosition(0, 0, false, e.pointerType);
+          }}
+          onPointerCancel={(e) => {
+            if (!e.isPrimary) return;
+            engineRef.current?.setPointerPosition(0, 0, false, e.pointerType);
           }}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -341,19 +509,24 @@ export default function App() {
         <TitleScreen
           difficulty={hud.difficulty}
           highScore={highScores[0]?.score ?? 0}
+          lives={hud.lives}
+          maxLives={hud.maxLives}
           musicMuted={hud.musicMuted}
+          gamepadConnected={hud.gamepadConnected}
           onSelectDifficulty={handleSelectDifficulty}
           onStart={handleStart}
+          onInsertCoin={handleInsertCoin}
           onOpenHighScores={() => setShowHighScores(true)}
           onToggleMusicMute={handleToggleMusicMute}
         />
       )}
 
-      {(hud.phase === 'playing' || hud.phase === 'paused') && (
+      {(hud.phase === 'playing' || hud.phase === 'paused' || hud.phase === 'continue') && (
         <GameHud
           hud={hud}
           onSelectWeapon={handleSelectWeapon}
           onTriggerEmp={handleTriggerEmp}
+          onInsertCoin={handleInsertCoin}
           onToggleMute={handleToggleMute}
           onToggleMusicMute={handleToggleMusicMute}
           onTogglePause={handleTogglePause}
@@ -368,6 +541,18 @@ export default function App() {
           onResume={() => engineRef.current?.resume()}
           onRestart={handleRestart}
           onTitle={handleGoTitle}
+        />
+      )}
+
+      {hud.phase === 'continue' && (
+        <ContinueModal
+          countdown={hud.continueCountdown}
+          stageNumber={hud.stageNumber}
+          stageName={hud.stageName}
+          coinsUsed={hud.coinsUsed}
+          gamepadConnected={hud.gamepadConnected}
+          onInsertCoin={handleInsertCoin}
+          onEndRun={handleDeclineContinue}
         />
       )}
 

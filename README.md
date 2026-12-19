@@ -9,6 +9,7 @@ A classic 16-bit arcade vertical shoot-'em-up built with React, TypeScript, Tail
 - **Scrap Hangar Upgrade Shop**: Spend gold scrap dropped by defeated enemies between stages on weapon unlocks/upgrades, Wingmen drones, Aegis Shield tiers, Scrap Magnet range, EMP refills, and Hull patches.
 - **Overdrive & Combo Scoring**: Chain kills to build up to an `×8` multiplier and trigger **Overdrive 2×** mode for boosted score, fire rate, and tempo.
 - **16-Bit Web Audio Synthesizer**: Real-time procedural 16-bit FM/wavetable soundtrack across all 5 biomes, title screen, shop, and boss battles—with independent **Music On/Off** and **Master Mute** controls saved locally.
+- **Arcade Coins, Lives & Continue**: Insert coins anytime (`INSERT COIN [C]` or key `5`) to add reserve lives up to 9, respawn with full hull and shields, or revive during the classic 9-second `CONTINUE?` countdown—with a **1CC** badge for 1-coin clears.
 - **3 Difficulty Tiers & High Scores**: Play on **Cadet**, **Arcade**, or **Ace**, and record 3-letter arcade initials on the persistent local leaderboard.
 
 ## Stages & Bosses
@@ -29,6 +30,7 @@ A classic 16-bit arcade vertical shoot-'em-up built with React, TypeScript, Tail
 | **Focus Core** (precision speed + hitbox) | `Shift` | — |
 | **Swap Weapon** | `1`–`4` or `Q` / `E` | Click weapon dock |
 | **EMP Nova Bomb** | `X` or `B` | Right-click or click `EMP [X]` |
+| **Insert Coin (+1 Life / Continue)** | `C` or `5` | Title screen `INSERT COIN`, HUD `+COIN`, or Continue modal |
 | **Mute All Audio** | `M` | Top-right HUD audio button |
 | **Cut Music Only** | — | Home screen `MUSIC: ON/OFF` or HUD music button |
 | **Pause / Resume** | `P` or `Esc` | Top-right HUD pause button |
