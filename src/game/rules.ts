@@ -10,6 +10,7 @@ import type {
   BossId,
   Difficulty,
   HighScoreEntry,
+  HudSnapshot,
   ShopItemId,
   StageClearBonus,
   StageConfig,
@@ -505,6 +506,85 @@ export function mapPointerToPlayfieldTarget(
     x: Math.max(20, Math.min(playfieldWidth - 20, nx)),
     y: Math.max(54, Math.min(playfieldHeight - 30, ny)),
   };
+}
+
+/**
+ * Smooths single-frame vsync jitter and rejects tab-switch/GC spikes (> 50ms)
+ * so vertical scrolling and bullet motion stay fluid without adding input lag.
+ */
+export function smoothFrameDelta(rawDt: number, prevSmoothedDt: number): number {
+  if (!Number.isFinite(rawDt) || rawDt <= 0) return 0;
+  const maxStep = 0.05;
+  if (!Number.isFinite(prevSmoothedDt) || prevSmoothedDt <= 0) {
+    return Math.min(rawDt, maxStep);
+  }
+  if (rawDt > maxStep) {
+    return Math.min(prevSmoothedDt * 1.5, maxStep);
+  }
+  return rawDt * 0.65 + prevSmoothedDt * 0.35;
+}
+
+/**
+ * Shallow value comparison across all rendered HUD fields so idle frames
+ * (Title screen, between kills, Pause) never trigger redundant React re-renders.
+ */
+export function hasHudSnapshotChanged(
+  prev: HudSnapshot | null,
+  next: HudSnapshot
+): boolean {
+  if (!prev) return true;
+  if (
+    prev.phase !== next.phase ||
+    prev.difficulty !== next.difficulty ||
+    prev.loop !== next.loop ||
+    prev.stageNumber !== next.stageNumber ||
+    prev.waveNumber !== next.waveNumber ||
+    prev.totalWaves !== next.totalWaves ||
+    prev.score !== next.score ||
+    prev.highScore !== next.highScore ||
+    prev.scrap !== next.scrap ||
+    prev.combo !== next.combo ||
+    prev.multiplier !== next.multiplier ||
+    prev.overdrive !== next.overdrive ||
+    prev.overdriveActive !== next.overdriveActive ||
+    prev.hull !== next.hull ||
+    prev.maxHull !== next.maxHull ||
+    prev.shield !== next.shield ||
+    prev.maxShield !== next.maxShield ||
+    prev.lives !== next.lives ||
+    prev.coinsUsed !== next.coinsUsed ||
+    prev.continueCountdown !== next.continueCountdown ||
+    prev.empBombs !== next.empBombs ||
+    prev.maxEmpBombs !== next.maxEmpBombs ||
+    prev.activeWeapon !== next.activeWeapon ||
+    prev.wingmen !== next.wingmen ||
+    prev.shieldTier !== next.shieldTier ||
+    prev.magnetTier !== next.magnetTier ||
+    prev.autoFire !== next.autoFire ||
+    prev.muted !== next.muted ||
+    prev.musicMuted !== next.musicMuted ||
+    prev.gamepadConnected !== next.gamepadConnected ||
+    prev.bossWarning !== next.bossWarning ||
+    prev.bossActive !== next.bossActive ||
+    prev.bossPhase !== next.bossPhase ||
+    prev.stageBanner !== next.stageBanner ||
+    prev.powerSurgeTimer !== next.powerSurgeTimer ||
+    prev.lastClearBonus !== next.lastClearBonus
+  ) {
+    return true;
+  }
+  if (
+    prev.weapons.vulcan !== next.weapons.vulcan ||
+    prev.weapons.plasma !== next.weapons.plasma ||
+    prev.weapons.wave !== next.weapons.wave ||
+    prev.weapons.missiles !== next.weapons.missiles
+  ) {
+    return true;
+  }
+  if (Math.abs(prev.bossHpRatio - next.bossHpRatio) >= 0.002) {
+    return true;
+  }
+  return false;
 }
 
 

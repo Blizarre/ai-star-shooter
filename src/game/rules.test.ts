@@ -19,6 +19,7 @@ import {
   getStageConfig,
   getStageEnemyHpScale,
   getWeaponTuning,
+  hasHudSnapshotChanged,
   insertHighScore,
   isBossCoreInvincible,
   isEnemyOnScreenTargetable,
@@ -29,10 +30,12 @@ import {
   resolveBiomeTileSlot,
   resolveShipDestruction,
   sanitizeInitials,
+  smoothFrameDelta,
   TOUCH_POINTER_Y_OFFSET,
 } from './rules';
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, SEED_HIGH_SCORES } from './constants';
 import { ChiptuneAudio, TRACKS, type MusicTrack } from './audio';
+import type { HudSnapshot } from './types';
 
 test('5-stage biome progression matches Jungle -> Sea -> Asteroid -> Nebula -> Armada', () => {
   assert.equal(getStageConfig(1).biome, 'jungle');
@@ -380,6 +383,80 @@ test('Touch pointer places ship one ship length above finger while mouse stays 1
       'touch'
     ),
     null
+  );
+});
+
+test('smoothFrameDelta damps single-frame vsync jitter and clamps extreme pause spikes', () => {
+  const nominal = 1 / 60;
+  // Steady 60Hz stays exact
+  assert.ok(Math.abs(smoothFrameDelta(nominal, nominal) - nominal) < 1e-6);
+  // Single-frame 24ms jitter is damped instead of snapping directly to 24ms
+  const damped = smoothFrameDelta(0.024, nominal);
+  assert.ok(damped > nominal && damped < 0.024);
+  // Extreme 250ms tab-switch spike is capped smoothly rather than jumping a full 50ms
+  const afterSpike = smoothFrameDelta(0.25, nominal);
+  assert.ok(Math.abs(afterSpike - nominal * 1.5) < 1e-6);
+  // Zero / negative / NaN deltas return 0 safely
+  assert.equal(smoothFrameDelta(0, nominal), 0);
+  assert.equal(smoothFrameDelta(-0.01, nominal), 0);
+  assert.equal(smoothFrameDelta(Number.NaN, nominal), 0);
+});
+
+test('hasHudSnapshotChanged skips redundant updates when HUD state is unchanged', () => {
+  const base: HudSnapshot = {
+    phase: 'playing',
+    difficulty: 'arcade',
+    loop: 1,
+    stageNumber: 1,
+    stageName: 'Emerald Canopy',
+    biome: 'jungle',
+    waveNumber: 2,
+    totalWaves: 6,
+    score: 1500,
+    highScore: 50000,
+    scrap: 120,
+    combo: 4,
+    multiplier: 1,
+    overdrive: 32,
+    overdriveActive: false,
+    hull: 4,
+    maxHull: 4,
+    shield: 1,
+    maxShield: 1,
+    lives: 1,
+    maxLives: MAX_ARCADE_LIVES,
+    coinsUsed: 1,
+    continueCountdown: 0,
+    empBombs: 3,
+    maxEmpBombs: 5,
+    activeWeapon: 'vulcan',
+    weapons: { vulcan: 1, plasma: 0, wave: 0, missiles: 0 },
+    wingmen: 0,
+    shieldTier: 1,
+    magnetTier: 1,
+    autoFire: true,
+    muted: false,
+    musicMuted: false,
+    gamepadConnected: false,
+    bossWarning: false,
+    bossWarningText: '',
+    bossActive: false,
+    bossName: '',
+    bossTitle: '',
+    bossHpRatio: 0,
+    bossPhase: 1,
+    stageBanner: '',
+    powerSurgeTimer: 0,
+    lastClearBonus: null,
+  };
+
+  assert.equal(hasHudSnapshotChanged(null, base), true);
+  assert.equal(hasHudSnapshotChanged(base, { ...base, weapons: { ...base.weapons } }), false);
+  assert.equal(hasHudSnapshotChanged(base, { ...base, score: 1600 }), true);
+  assert.equal(hasHudSnapshotChanged(base, { ...base, bossHpRatio: 0.995 }), true);
+  assert.equal(
+    hasHudSnapshotChanged(base, { ...base, weapons: { ...base.weapons, plasma: 1 } }),
+    true
   );
 });
 

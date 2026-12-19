@@ -1,7 +1,9 @@
 // High-detail 16-bit pixel-art asset loader & offscreen preprocessor
 // Loads the GDD landmark & biome panels plus the STAR-X 7 hero starfighter sprite,
 // applies zero-seam smoothstep vertical feathering for scrolling backgrounds,
-// and performs clean chroma-key extraction + weapon-morph hardpoints for the player ship.
+// and offloads heavy chroma-key flood-fill / de-fringe pixel processing to a
+// transferable-buffer Web Worker + frame-budgeted staggered queue so stage loads
+// never hitch or drop frames on desktop or mobile.
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH } from './constants';
 import type { PlayerShipFrames } from './sprites';
 import type { BiomeId, WeaponId } from './types';
@@ -55,6 +57,19 @@ export interface VesperaArtSet {
   queenHitFlash: HTMLCanvasElement | null;
 }
 
+export type EnemyArtKey =
+  | 'scout'
+  | 'viper'
+  | 'gunship'
+  | 'escort'
+  | 'freighter'
+  | 'navalShip';
+
+export interface EnemyArtEntry {
+  sprite: HTMLCanvasElement | null;
+  hitFlash: HTMLCanvasElement | null;
+}
+
 export interface LoadedArtAssets {
   jungleTiles: Array<FeatheredTile | null>;
   jungleFiller: FeatheredTile | null;
@@ -67,6 +82,7 @@ export interface LoadedArtAssets {
   armadaTile: FeatheredTile | null;
   armadaFiller: FeatheredTile | null;
   heroByWeapon: Record<WeaponId, PlayerShipFrames> | null;
+  enemies: Record<EnemyArtKey, EnemyArtEntry>;
   bastionBoss: BastionArtSet | null;
   twinsBoss: TwinArtSet;
   drillerBoss: DrillerArtSet;
@@ -108,10 +124,465 @@ const ASSET_URLS = {
   aegisCore: '/src/assets/images/boss4_aegis9_core_1797680602597.jpg',
   aegisPrism: '/src/assets/images/boss4_aegis9_prism_1797680604408.jpg',
   vesperaQueen: '/src/assets/images/boss5_vespera_queen_1797680608610.jpg',
+  enemyScout: '/src/assets/images/enemy_scout_fighter_1797695566313.jpg',
+  enemyViper: '/src/assets/images/enemy_viper_interceptor_1797695568662.jpg',
+  enemyGunship: '/src/assets/images/enemy_heavy_gunship_1797695569934.jpg',
+  enemyEscort: '/src/assets/images/enemy_escort_cruiser_1797695570012.jpg',
+  enemyFreighter: '/src/assets/images/enemy_scrap_freighter_1797695571396.jpg',
+  enemyNaval: '/src/assets/images/enemy_naval_destroyer_1797695572604.jpg',
 } as const;
+
+type ChromaKeyMode = 'hero' | 'magenta' | 'green';
+
+interface ChromaKeyResult {
+  buffer: ArrayBuffer;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
 
 let cache: LoadedArtAssets | null = null;
 const startedBiomes = new Set<BiomeId>();
+
+// =========================================================================
+// FRAME-BUDGETED PREPROCESSING QUEUE (AT MOST 1 JOB PER ANIMATION FRAME)
+// =========================================================================
+
+const highPriorityQueue: Array<() => void> = [];
+const normalPriorityQueue: Array<() => void> = [];
+let queueScheduled = false;
+
+function scheduleQueueDrain(): void {
+  if (queueScheduled) return;
+  queueScheduled = true;
+
+  const runNext = () => {
+    queueScheduled = false;
+    const job = highPriorityQueue.shift() ?? normalPriorityQueue.shift();
+    if (job) {
+      try {
+        job();
+      } catch {
+        // Ignore individual preprocessing error and keep draining queue
+      }
+    }
+    if (highPriorityQueue.length > 0 || normalPriorityQueue.length > 0) {
+      scheduleQueueDrain();
+    }
+  };
+
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    if (typeof document !== 'undefined' && document.hidden) {
+      window.setTimeout(runNext, 16);
+    } else {
+      window.requestAnimationFrame(runNext);
+    }
+  } else {
+    setTimeout(runNext, 0);
+  }
+}
+
+function enqueuePreprocess(task: () => void, priority: 'high' | 'normal' = 'normal'): void {
+  if (priority === 'high') {
+    highPriorityQueue.push(task);
+  } else {
+    normalPriorityQueue.push(task);
+  }
+  scheduleQueueDrain();
+}
+
+// =========================================================================
+// INLINE BLOB WEB WORKER FOR ZERO-STUTTER CHROMA-KEY PIXEL EXTRACTION
+// =========================================================================
+
+const CHROMA_WORKER_SOURCE = `
+self.onmessage = function(e) {
+  var msg = e.data;
+  var id = msg.id;
+  var workSize = msg.workSize;
+  var mode = msg.mode;
+  var data = new Uint8ClampedArray(msg.buffer);
+  var totalPixels = workSize * workSize;
+  var visited = new Uint8Array(totalPixels);
+  var queue = new Int32Array(totalPixels);
+  var qHead = 0;
+  var qTail = 0;
+
+  function isKey(r, g, b) {
+    if (mode === 'hero') {
+      if (r - g > 38 && b - g > 38) return true;
+      if (r > 145 && b > 145 && g < 115) return true;
+      return false;
+    }
+    if (mode === 'green') {
+      if (g - r > 42 && g - b > 42) return true;
+      if (g > 155 && r < 115 && b < 115) return true;
+      return false;
+    }
+    var rbDiff = r > b ? r - b : b - r;
+    if (rbDiff > 62) return false;
+    if (r - g > 42 && b - g > 42) return true;
+    if (r > 165 && b > 165 && g < 110) return true;
+    return false;
+  }
+
+  function tryEnqueue(x, y) {
+    var idx = y * workSize + x;
+    if (visited[idx]) return;
+    var o = idx * 4;
+    if (isKey(data[o], data[o + 1], data[o + 2])) {
+      visited[idx] = 1;
+      queue[qTail++] = idx;
+    }
+  }
+
+  for (var x = 0; x < workSize; x++) {
+    tryEnqueue(x, 0);
+    tryEnqueue(x, workSize - 1);
+  }
+  for (var y = 1; y < workSize - 1; y++) {
+    tryEnqueue(0, y);
+    tryEnqueue(workSize - 1, y);
+  }
+
+  while (qHead < qTail) {
+    var idx = queue[qHead++];
+    data[idx * 4 + 3] = 0;
+    var px = idx % workSize;
+    var py = (idx - px) / workSize;
+    if (px > 0) tryEnqueue(px - 1, py);
+    if (px < workSize - 1) tryEnqueue(px + 1, py);
+    if (py > 0) tryEnqueue(px, py - 1);
+    if (py < workSize - 1) tryEnqueue(px, py + 1);
+  }
+
+  for (var i = 0; i < totalPixels; i++) {
+    var o = i * 4;
+    if (data[o + 3] === 0) continue;
+    var r = data[o];
+    var g = data[o + 1];
+    var b = data[o + 2];
+    if (mode === 'hero') {
+      if (r > 165 && b > 165 && g < 85) data[o + 3] = 0;
+    } else if (mode === 'green') {
+      if (g > 175 && r < 95 && b < 95 && g - r > 70 && g - b > 70) data[o + 3] = 0;
+    } else {
+      var rb = r > b ? r - b : b - r;
+      if (rb < 52 && r > 180 && b > 180 && g < 85) data[o + 3] = 0;
+    }
+  }
+
+  var toClear = new Int32Array(totalPixels);
+  for (var pass = 0; pass < 2; pass++) {
+    var clearCount = 0;
+    for (var y2 = 1; y2 < workSize - 1; y2++) {
+      var rowOff = y2 * workSize;
+      for (var x2 = 1; x2 < workSize - 1; x2++) {
+        var idx2 = rowOff + x2;
+        var o2 = idx2 * 4;
+        if (data[o2 + 3] === 0) continue;
+        if (
+          data[(idx2 - 1) * 4 + 3] !== 0 &&
+          data[(idx2 + 1) * 4 + 3] !== 0 &&
+          data[(idx2 - workSize) * 4 + 3] !== 0 &&
+          data[(idx2 + workSize) * 4 + 3] !== 0
+        ) continue;
+
+        var r2 = data[o2];
+        var g2 = data[o2 + 1];
+        var b2 = data[o2 + 2];
+        if (mode === 'hero') {
+          var mEx = (r2 + b2) * 0.5 - g2;
+          if (r2 - g2 > 28 && b2 - g2 > 28 && mEx > 34) {
+            toClear[clearCount++] = idx2;
+          } else if (r2 > g2 + 14 && b2 > g2 + 14) {
+            data[o2] = r2 < g2 + 6 ? r2 : g2 + 6;
+            data[o2 + 2] = b2 < g2 + 12 ? b2 : g2 + 12;
+          }
+        } else if (mode === 'green') {
+          var gEx = g2 - (r2 + b2) * 0.5;
+          if (g2 - r2 > 32 && g2 - b2 > 32 && gEx > 38) {
+            toClear[clearCount++] = idx2;
+          } else if (g2 > r2 + 18 && g2 > b2 + 18) {
+            var maxRB = r2 > b2 ? r2 : b2;
+            data[o2 + 1] = g2 < maxRB + 10 ? g2 : maxRB + 10;
+          }
+        } else {
+          var rb2 = r2 > b2 ? r2 - b2 : b2 - r2;
+          var mEx2 = (r2 + b2) * 0.5 - g2;
+          if (rb2 < 58 && r2 - g2 > 30 && b2 - g2 > 30 && mEx2 > 36) {
+            toClear[clearCount++] = idx2;
+          } else if (rb2 < 48 && r2 > g2 + 16 && b2 > g2 + 16) {
+            data[o2] = r2 < g2 + 8 ? r2 : g2 + 8;
+            data[o2 + 2] = b2 < g2 + 14 ? b2 : g2 + 14;
+          }
+        }
+      }
+    }
+    for (var c = 0; c < clearCount; c++) {
+      data[toClear[c] * 4 + 3] = 0;
+    }
+  }
+
+  var minX = workSize;
+  var minY = workSize;
+  var maxX = -1;
+  var maxY = -1;
+  for (var y3 = 0; y3 < workSize; y3++) {
+    var rOff = y3 * workSize;
+    for (var x3 = 0; x3 < workSize; x3++) {
+      if (data[(rOff + x3) * 4 + 3] > 20) {
+        if (x3 < minX) minX = x3;
+        if (x3 > maxX) maxX = x3;
+        if (y3 < minY) minY = y3;
+        if (y3 > maxY) maxY = y3;
+      }
+    }
+  }
+
+  self.postMessage(
+    { id: id, buffer: data.buffer, minX: minX, minY: minY, maxX: maxX, maxY: maxY },
+    [data.buffer]
+  );
+};
+`;
+
+let chromaWorker: Worker | null = null;
+let chromaWorkerFailed = false;
+let nextWorkerJobId = 1;
+const pendingWorkerJobs = new Map<number, (result: ChromaKeyResult) => void>();
+
+function getChromaWorker(): Worker | null {
+  if (chromaWorker) return chromaWorker;
+  if (chromaWorkerFailed) return null;
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+    chromaWorkerFailed = true;
+    return null;
+  }
+  try {
+    const blob = new Blob([CHROMA_WORKER_SOURCE], { type: 'application/javascript' });
+    const url = URL.createObjectURL(blob);
+    const worker = new Worker(url);
+    URL.revokeObjectURL(url);
+    worker.onmessage = (ev: MessageEvent<{ id: number } & ChromaKeyResult>) => {
+      const { id, buffer, minX, minY, maxX, maxY } = ev.data;
+      const resolve = pendingWorkerJobs.get(id);
+      if (resolve) {
+        pendingWorkerJobs.delete(id);
+        resolve({ buffer, minX, minY, maxX, maxY });
+      }
+    };
+    worker.onerror = () => {
+      chromaWorkerFailed = true;
+      chromaWorker = null;
+      // Do not hang any pending jobs; callers only rely on progressive art upgrade
+      pendingWorkerJobs.clear();
+    };
+    chromaWorker = worker;
+    return worker;
+  } catch {
+    chromaWorkerFailed = true;
+    return null;
+  }
+}
+
+function processChromaKeySync(
+  buffer: ArrayBuffer,
+  workSize: number,
+  mode: ChromaKeyMode
+): ChromaKeyResult {
+  const data = new Uint8ClampedArray(buffer);
+  const totalPixels = workSize * workSize;
+  const visited = new Uint8Array(totalPixels);
+  const queue = new Int32Array(totalPixels);
+  let qHead = 0;
+  let qTail = 0;
+
+  const isKeyPixel = (r: number, g: number, b: number): boolean => {
+    if (mode === 'hero') {
+      if (r - g > 38 && b - g > 38) return true;
+      if (r > 145 && b > 145 && g < 115) return true;
+      return false;
+    }
+    if (mode === 'green') {
+      if (g - r > 42 && g - b > 42) return true;
+      if (g > 155 && r < 115 && b < 115) return true;
+      return false;
+    }
+    if (Math.abs(r - b) > 62) return false;
+    if (r - g > 42 && b - g > 42) return true;
+    if (r > 165 && b > 165 && g < 110) return true;
+    return false;
+  };
+
+  const tryEnqueue = (x: number, y: number) => {
+    const idx = y * workSize + x;
+    if (visited[idx]) return;
+    const o = idx * 4;
+    if (isKeyPixel(data[o], data[o + 1], data[o + 2])) {
+      visited[idx] = 1;
+      queue[qTail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < workSize; x++) {
+    tryEnqueue(x, 0);
+    tryEnqueue(x, workSize - 1);
+  }
+  for (let y = 1; y < workSize - 1; y++) {
+    tryEnqueue(0, y);
+    tryEnqueue(workSize - 1, y);
+  }
+
+  while (qHead < qTail) {
+    const idx = queue[qHead++];
+    data[idx * 4 + 3] = 0;
+    const x = idx % workSize;
+    const y = (idx - x) / workSize;
+    if (x > 0) tryEnqueue(x - 1, y);
+    if (x < workSize - 1) tryEnqueue(x + 1, y);
+    if (y > 0) tryEnqueue(x, y - 1);
+    if (y < workSize - 1) tryEnqueue(x, y + 1);
+  }
+
+  for (let idx = 0; idx < totalPixels; idx++) {
+    const o = idx * 4;
+    if (data[o + 3] === 0) continue;
+    const r = data[o];
+    const g = data[o + 1];
+    const b = data[o + 2];
+    if (mode === 'hero') {
+      if (r > 165 && b > 165 && g < 85) data[o + 3] = 0;
+    } else if (mode === 'green') {
+      if (g > 175 && r < 95 && b < 95 && g - r > 70 && g - b > 70) data[o + 3] = 0;
+    } else if (Math.abs(r - b) < 52 && r > 180 && b > 180 && g < 85) {
+      data[o + 3] = 0;
+    }
+  }
+
+  const toClear = new Int32Array(totalPixels);
+  for (let pass = 0; pass < 2; pass++) {
+    let clearCount = 0;
+    for (let y = 1; y < workSize - 1; y++) {
+      for (let x = 1; x < workSize - 1; x++) {
+        const idx = y * workSize + x;
+        const o = idx * 4;
+        if (data[o + 3] === 0) continue;
+        const touchesTransparent =
+          data[(idx - 1) * 4 + 3] === 0 ||
+          data[(idx + 1) * 4 + 3] === 0 ||
+          data[(idx - workSize) * 4 + 3] === 0 ||
+          data[(idx + workSize) * 4 + 3] === 0;
+        if (!touchesTransparent) continue;
+        const r = data[o];
+        const g = data[o + 1];
+        const b = data[o + 2];
+        if (mode === 'hero') {
+          const magentaExcess = (r + b) * 0.5 - g;
+          if (r - g > 28 && b - g > 28 && magentaExcess > 34) {
+            toClear[clearCount++] = idx;
+          } else if (r > g + 14 && b > g + 14) {
+            data[o] = Math.min(r, g + 6);
+            data[o + 2] = Math.min(b, g + 12);
+          }
+        } else if (mode === 'green') {
+          const greenExcess = g - (r + b) * 0.5;
+          if (g - r > 32 && g - b > 32 && greenExcess > 38) {
+            toClear[clearCount++] = idx;
+          } else if (g > r + 18 && g > b + 18) {
+            data[o + 1] = Math.min(g, Math.max(r, b) + 10);
+          }
+        } else {
+          const rbDiff = Math.abs(r - b);
+          const magentaExcess = (r + b) * 0.5 - g;
+          if (rbDiff < 58 && r - g > 30 && b - g > 30 && magentaExcess > 36) {
+            toClear[clearCount++] = idx;
+          } else if (rbDiff < 48 && r > g + 16 && b > g + 16) {
+            data[o] = Math.min(r, g + 8);
+            data[o + 2] = Math.min(b, g + 14);
+          }
+        }
+      }
+    }
+    for (let i = 0; i < clearCount; i++) {
+      data[toClear[i] * 4 + 3] = 0;
+    }
+  }
+
+  let minX = workSize;
+  let minY = workSize;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < workSize; y++) {
+    for (let x = 0; x < workSize; x++) {
+      if (data[(y * workSize + x) * 4 + 3] > 20) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  return { buffer: data.buffer, minX, minY, maxX, maxY };
+}
+
+function runChromaKeyAsync(
+  img: HTMLImageElement,
+  workSize: number,
+  mode: ChromaKeyMode,
+  priority: 'high' | 'normal',
+  onDone: (workCanvas: HTMLCanvasElement, bounds: { minX: number; minY: number; maxX: number; maxY: number }) => void
+): void {
+  const [workCanvas, wctx] = createOffscreen(workSize, workSize);
+  wctx.imageSmoothingEnabled = true;
+  wctx.imageSmoothingQuality = 'high';
+  wctx.drawImage(img, 0, 0, workSize, workSize);
+
+  const imgData = wctx.getImageData(0, 0, workSize, workSize);
+  const worker = getChromaWorker();
+
+  const finish = (res: ChromaKeyResult) => {
+    if (res.maxX <= res.minX || res.maxY <= res.minY) return;
+    enqueuePreprocess(() => {
+      const outData = new ImageData(new Uint8ClampedArray(res.buffer), workSize, workSize);
+      wctx.putImageData(outData, 0, 0);
+      onDone(workCanvas, {
+        minX: res.minX,
+        minY: res.minY,
+        maxX: res.maxX,
+        maxY: res.maxY,
+      });
+    }, priority);
+  };
+
+  if (worker) {
+    const id = nextWorkerJobId++;
+    pendingWorkerJobs.set(id, finish);
+    try {
+      worker.postMessage({ id, buffer: imgData.data.buffer, workSize, mode }, [imgData.data.buffer]);
+      return;
+    } catch {
+      pendingWorkerJobs.delete(id);
+      chromaWorkerFailed = true;
+      chromaWorker = null;
+    }
+  }
+
+  // Fallback when Web Worker is unavailable
+  const syncRes = processChromaKeySync(imgData.data.buffer, workSize, mode);
+  if (syncRes.maxX > syncRes.minX && syncRes.maxY > syncRes.minY) {
+    const outData = new ImageData(new Uint8ClampedArray(syncRes.buffer), workSize, workSize);
+    wctx.putImageData(outData, 0, 0);
+    onDone(workCanvas, {
+      minX: syncRes.minX,
+      minY: syncRes.minY,
+      maxX: syncRes.maxX,
+      maxY: syncRes.maxY,
+    });
+  }
+}
 
 function createOffscreen(
   w: number,
@@ -199,13 +670,6 @@ function buildFeatheredTile(
   };
 }
 
-function isMagentaBg(r: number, g: number, b: number): boolean {
-  // Generous match for JPEG-compressed #FF00FF chroma key; STAR-X 7 has zero magenta hull pixels
-  if (r - g > 38 && b - g > 38) return true;
-  if (r > 145 && b > 145 && g < 115) return true;
-  return false;
-}
-
 function drawWeaponHardpoints(ctx: CanvasRenderingContext2D, weapon: WeaponId): void {
   const px2 = (x: number, y: number, w: number, h: number, color: string) => {
     ctx.fillStyle = color;
@@ -258,213 +722,95 @@ function makeBankedFrame(src: HTMLCanvasElement, dir: -1 | 1): HTMLCanvasElement
   return c;
 }
 
-/**
- * Extracts the isolated top-down 16-bit STAR-X 7 hero starfighter from its
- * flat #FF00FF chroma-key background via 4-edge BFS flood fill + 2-pass magenta
- * de-fringe, then builds all 4 weapon-hardpoint loadouts and left/right bank frames.
- */
-function extractHeroShipFrames(img: HTMLImageElement): Record<WeaponId, PlayerShipFrames> | null {
-  const workSize = 256;
-  const [workCanvas, wctx] = createOffscreen(workSize, workSize);
-  wctx.imageSmoothingEnabled = true;
-  wctx.imageSmoothingQuality = 'high';
-  wctx.drawImage(img, 0, 0, workSize, workSize);
-
-  const imgData = wctx.getImageData(0, 0, workSize, workSize);
-  const data = imgData.data;
-  const totalPixels = workSize * workSize;
-  const visited = new Uint8Array(totalPixels);
-  const queue = new Int32Array(totalPixels);
-  let qHead = 0;
-  let qTail = 0;
-
-  const tryEnqueue = (x: number, y: number) => {
-    const idx = y * workSize + x;
-    if (visited[idx]) return;
-    const o = idx * 4;
-    if (isMagentaBg(data[o], data[o + 1], data[o + 2])) {
-      visited[idx] = 1;
-      queue[qTail++] = idx;
-    }
-  };
-
-  // Seed flood fill from all 4 outer borders
-  for (let x = 0; x < workSize; x++) {
-    tryEnqueue(x, 0);
-    tryEnqueue(x, workSize - 1);
-  }
-  for (let y = 1; y < workSize - 1; y++) {
-    tryEnqueue(0, y);
-    tryEnqueue(workSize - 1, y);
-  }
-
-  // BFS exterior magenta removal
-  while (qHead < qTail) {
-    const idx = queue[qHead++];
-    data[idx * 4 + 3] = 0;
-    const x = idx % workSize;
-    const y = (idx - x) / workSize;
-    if (x > 0) tryEnqueue(x - 1, y);
-    if (x < workSize - 1) tryEnqueue(x + 1, y);
-    if (y > 0) tryEnqueue(x, y - 1);
-    if (y < workSize - 1) tryEnqueue(x, y + 1);
-  }
-
-  // Also clear any isolated strong interior magenta pockets (e.g., between wingtip laser needles)
-  for (let idx = 0; idx < totalPixels; idx++) {
-    const o = idx * 4;
-    if (data[o + 3] === 0) continue;
-    const r = data[o];
-    const g = data[o + 1];
-    const b = data[o + 2];
-    if (r > 165 && b > 165 && g < 85) {
-      data[o + 3] = 0;
-    }
-  }
-
-  // 2-pass edge de-fringe to erase any residual JPEG pink halo while preserving dark steel outline
-  for (let pass = 0; pass < 2; pass++) {
-    const toClear: number[] = [];
-    for (let y = 1; y < workSize - 1; y++) {
-      for (let x = 1; x < workSize - 1; x++) {
-        const idx = y * workSize + x;
-        const o = idx * 4;
-        if (data[o + 3] === 0) continue;
-
-        const touchesTransparent =
-          data[(idx - 1) * 4 + 3] === 0 ||
-          data[(idx + 1) * 4 + 3] === 0 ||
-          data[(idx - workSize) * 4 + 3] === 0 ||
-          data[(idx + workSize) * 4 + 3] === 0;
-
-        if (!touchesTransparent) continue;
-        const r = data[o];
-        const g = data[o + 1];
-        const b = data[o + 2];
-        const magentaExcess = (r + b) * 0.5 - g;
-
-        if (r - g > 28 && b - g > 28 && magentaExcess > 34) {
-          toClear.push(idx);
-        } else if (r > g + 14 && b > g + 14) {
-          // Neutralize subtle pink cast into crisp dark navy outline
-          data[o] = Math.min(r, g + 6);
-          data[o + 2] = Math.min(b, g + 12);
-        }
-      }
-    }
-    for (let i = 0; i < toClear.length; i++) {
-      data[toClear[i] * 4 + 3] = 0;
-    }
-  }
-
-  // Compute tight non-transparent bounding box
-  let minX = workSize;
-  let minY = workSize;
-  let maxX = -1;
-  let maxY = -1;
-  for (let y = 0; y < workSize; y++) {
-    for (let x = 0; x < workSize; x++) {
-      if (data[(y * workSize + x) * 4 + 3] > 20) {
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
-  }
-
-  if (maxX <= minX || maxY <= minY) return null;
-
-  wctx.putImageData(imgData, 0, 0);
-
-  const cropW = maxX - minX + 1;
-  const cropH = maxY - minY + 1;
-
-  // Render cleanly centered onto crisp 56x60 hero sprite canvas
-  const spriteW = 56;
-  const spriteH = 60;
-  const maxDrawW = 52;
-  const maxDrawH = 56;
+function hardenDownsampledSprite(
+  workCanvas: HTMLCanvasElement,
+  bounds: { minX: number; minY: number; maxX: number; maxY: number },
+  spriteW: number,
+  spriteH: number,
+  padPx: number
+): HTMLCanvasElement {
+  const cropW = bounds.maxX - bounds.minX + 1;
+  const cropH = bounds.maxY - bounds.minY + 1;
+  const maxDrawW = Math.max(1, spriteW - padPx * 2);
+  const maxDrawH = Math.max(1, spriteH - padPx * 2);
   const scale = Math.min(maxDrawW / cropW, maxDrawH / cropH);
   const drawW = Math.round(cropW * scale);
   const drawH = Math.round(cropH * scale);
   const drawX = Math.round((spriteW - drawW) / 2);
   const drawY = Math.round((spriteH - drawH) / 2);
 
-  const [baseCenter, bctx] = createOffscreen(spriteW, spriteH);
-  bctx.imageSmoothingEnabled = true;
-  bctx.imageSmoothingQuality = 'high';
-  bctx.drawImage(workCanvas, minX, minY, cropW, cropH, drawX, drawY, drawW, drawH);
+  const [out, octx] = createOffscreen(spriteW, spriteH);
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
+  octx.drawImage(workCanvas, bounds.minX, bounds.minY, cropW, cropH, drawX, drawY, drawW, drawH);
 
-  // Harden semi-transparent outer fringe alpha so the 16-bit silhouette is razor sharp
-  const bData = bctx.getImageData(0, 0, spriteW, spriteH);
-  for (let i = 0; i < bData.data.length; i += 4) {
-    const a = bData.data[i + 3];
+  const oData = octx.getImageData(0, 0, spriteW, spriteH);
+  const d = oData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3];
     if (a < 95) {
-      bData.data[i + 3] = 0;
+      d[i + 3] = 0;
     } else if (a < 235) {
-      bData.data[i + 3] = 255;
+      d[i + 3] = 255;
     }
   }
-  bctx.putImageData(bData, 0, 0);
+  octx.putImageData(oData, 0, 0);
+  return out;
+}
 
-  const buildWeaponVariant = (weapon: WeaponId): PlayerShipFrames => {
-    const [center, ctx] = createOffscreen(spriteW, spriteH);
-    // Draw protruding weapon hardpoints underneath/integrated with the GDD hull
-    drawWeaponHardpoints(ctx, weapon);
-    ctx.drawImage(baseCenter, 0, 0);
-    // Re-stamp glowing weapon tips on top for immediate weapon-switch clarity
-    if (weapon === 'plasma') {
-      ctx.fillStyle = '#22D3EE';
-      ctx.fillRect(15, 3, 4, 5);
-      ctx.fillRect(37, 3, 4, 5);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(16, 3, 2, 3);
-      ctx.fillRect(38, 3, 2, 3);
-    } else if (weapon === 'wave') {
-      ctx.fillStyle = '#E879F9';
-      ctx.fillRect(16, 10, 4, 4);
-      ctx.fillRect(36, 10, 4, 4);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(17, 10, 2, 2);
-      ctx.fillRect(37, 10, 2, 2);
-    } else if (weapon === 'missiles') {
-      ctx.fillStyle = '#84CC16';
-      ctx.fillRect(11, 26, 4, 4);
-      ctx.fillRect(41, 26, 4, 4);
-      ctx.fillStyle = '#ECFCCB';
-      ctx.fillRect(12, 26, 2, 2);
-      ctx.fillRect(42, 26, 2, 2);
-    }
-    return {
-      center,
-      left: makeBankedFrame(center, -1),
-      right: makeBankedFrame(center, 1),
+/**
+ * Extracts the isolated top-down 16-bit STAR-X 7 hero starfighter off-thread
+ * via our Web Worker, then builds all 4 weapon-hardpoint loadouts and bank frames.
+ */
+function extractHeroShipFramesAsync(
+  img: HTMLImageElement,
+  onReady: (frames: Record<WeaponId, PlayerShipFrames>) => void
+): void {
+  runChromaKeyAsync(img, 256, 'hero', 'high', (workCanvas, bounds) => {
+    const spriteW = 56;
+    const spriteH = 60;
+    const baseCenter = hardenDownsampledSprite(workCanvas, bounds, spriteW, spriteH, 2);
+
+    const buildWeaponVariant = (weapon: WeaponId): PlayerShipFrames => {
+      const [center, ctx] = createOffscreen(spriteW, spriteH);
+      drawWeaponHardpoints(ctx, weapon);
+      ctx.drawImage(baseCenter, 0, 0);
+      if (weapon === 'plasma') {
+        ctx.fillStyle = '#22D3EE';
+        ctx.fillRect(15, 3, 4, 5);
+        ctx.fillRect(37, 3, 4, 5);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(16, 3, 2, 3);
+        ctx.fillRect(38, 3, 2, 3);
+      } else if (weapon === 'wave') {
+        ctx.fillStyle = '#E879F9';
+        ctx.fillRect(16, 10, 4, 4);
+        ctx.fillRect(36, 10, 4, 4);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(17, 10, 2, 2);
+        ctx.fillRect(37, 10, 2, 2);
+      } else if (weapon === 'missiles') {
+        ctx.fillStyle = '#84CC16';
+        ctx.fillRect(11, 26, 4, 4);
+        ctx.fillRect(41, 26, 4, 4);
+        ctx.fillStyle = '#ECFCCB';
+        ctx.fillRect(12, 26, 2, 2);
+        ctx.fillRect(42, 26, 2, 2);
+      }
+      return {
+        center,
+        left: makeBankedFrame(center, -1),
+        right: makeBankedFrame(center, 1),
+      };
     };
-  };
 
-  return {
-    vulcan: buildWeaponVariant('vulcan'),
-    plasma: buildWeaponVariant('plasma'),
-    wave: buildWeaponVariant('wave'),
-    missiles: buildWeaponVariant('missiles'),
-  };
-}
-
-function isStrictMagentaKey(r: number, g: number, b: number): boolean {
-  // Matches pure #FF00FF chroma key & JPEG edge compression without touching crimson/coral weapons
-  const rbDiff = Math.abs(r - b);
-  if (rbDiff > 62) return false;
-  if (r - g > 42 && b - g > 42) return true;
-  if (r > 165 && b > 165 && g < 110) return true;
-  return false;
-}
-
-function isStrictGreenKey(r: number, g: number, b: number): boolean {
-  // Matches pure #00FF00 chroma key & JPEG edge compression while preserving cyan/turquoise/gold pixels
-  if (g - r > 42 && g - b > 42) return true;
-  if (g > 155 && r < 115 && b < 115) return true;
-  return false;
+    onReady({
+      vulcan: buildWeaponVariant('vulcan'),
+      plasma: buildWeaponVariant('plasma'),
+      wave: buildWeaponVariant('wave'),
+      missiles: buildWeaponVariant('missiles'),
+    });
+  });
 }
 
 function buildWhiteSilhouette(src: HTMLCanvasElement): HTMLCanvasElement {
@@ -478,164 +824,21 @@ function buildWhiteSilhouette(src: HTMLCanvasElement): HTMLCanvasElement {
 }
 
 /**
- * Extracts an isolated 16-bit boss sprite from a solid #FF00FF magenta or #00FF00 green
- * chroma-key background via 4-edge BFS flood fill + enclosed key pocket sweep + 2-pass de-fringe,
- * outputting a razor-sharp alpha-hardened offscreen canvas.
+ * Extracts an isolated 16-bit boss sprite off-thread from a solid #FF00FF magenta
+ * or #00FF00 green chroma-key background via Web Worker + staggered finalize.
  */
-function extractChromaKeySprite(
+function extractChromaKeySpriteAsync(
   img: HTMLImageElement,
   workSize: number,
   spriteW: number,
   spriteH: number,
-  padPx = 4,
-  keyMode: 'magenta' | 'green' = 'magenta'
-): HTMLCanvasElement | null {
-  const [workCanvas, wctx] = createOffscreen(workSize, workSize);
-  wctx.imageSmoothingEnabled = true;
-  wctx.imageSmoothingQuality = 'high';
-  wctx.drawImage(img, 0, 0, workSize, workSize);
-
-  const imgData = wctx.getImageData(0, 0, workSize, workSize);
-  const data = imgData.data;
-  const totalPixels = workSize * workSize;
-  const visited = new Uint8Array(totalPixels);
-  const queue = new Int32Array(totalPixels);
-  let qHead = 0;
-  let qTail = 0;
-
-  const isKeyPixel = keyMode === 'green' ? isStrictGreenKey : isStrictMagentaKey;
-
-  const tryEnqueue = (x: number, y: number) => {
-    const idx = y * workSize + x;
-    if (visited[idx]) return;
-    const o = idx * 4;
-    if (isKeyPixel(data[o], data[o + 1], data[o + 2])) {
-      visited[idx] = 1;
-      queue[qTail++] = idx;
-    }
-  };
-
-  for (let x = 0; x < workSize; x++) {
-    tryEnqueue(x, 0);
-    tryEnqueue(x, workSize - 1);
-  }
-  for (let y = 1; y < workSize - 1; y++) {
-    tryEnqueue(0, y);
-    tryEnqueue(workSize - 1, y);
-  }
-
-  while (qHead < qTail) {
-    const idx = queue[qHead++];
-    data[idx * 4 + 3] = 0;
-    const x = idx % workSize;
-    const y = (idx - x) / workSize;
-    if (x > 0) tryEnqueue(x - 1, y);
-    if (x < workSize - 1) tryEnqueue(x + 1, y);
-    if (y > 0) tryEnqueue(x, y - 1);
-    if (y < workSize - 1) tryEnqueue(x, y + 1);
-  }
-
-  // Sweep enclosed interior key pockets (e.g. between cannons, mandibles, or armor struts)
-  for (let idx = 0; idx < totalPixels; idx++) {
-    const o = idx * 4;
-    if (data[o + 3] === 0) continue;
-    const r = data[o];
-    const g = data[o + 1];
-    const b = data[o + 2];
-    if (keyMode === 'green') {
-      if (g > 175 && r < 95 && b < 95 && g - r > 70 && g - b > 70) {
-        data[o + 3] = 0;
-      }
-    } else if (Math.abs(r - b) < 52 && r > 180 && b > 180 && g < 85) {
-      data[o + 3] = 0;
-    }
-  }
-
-  // 2-pass chroma edge de-fringe
-  for (let pass = 0; pass < 2; pass++) {
-    const toClear: number[] = [];
-    for (let y = 1; y < workSize - 1; y++) {
-      for (let x = 1; x < workSize - 1; x++) {
-        const idx = y * workSize + x;
-        const o = idx * 4;
-        if (data[o + 3] === 0) continue;
-        const touchesTransparent =
-          data[(idx - 1) * 4 + 3] === 0 ||
-          data[(idx + 1) * 4 + 3] === 0 ||
-          data[(idx - workSize) * 4 + 3] === 0 ||
-          data[(idx + workSize) * 4 + 3] === 0;
-        if (!touchesTransparent) continue;
-        const r = data[o];
-        const g = data[o + 1];
-        const b = data[o + 2];
-        if (keyMode === 'green') {
-          const greenExcess = g - (r + b) * 0.5;
-          if (g - r > 32 && g - b > 32 && greenExcess > 38) {
-            toClear.push(idx);
-          } else if (g > r + 18 && g > b + 18) {
-            data[o + 1] = Math.min(g, Math.max(r, b) + 10);
-          }
-        } else {
-          const rbDiff = Math.abs(r - b);
-          const magentaExcess = (r + b) * 0.5 - g;
-          if (rbDiff < 58 && r - g > 30 && b - g > 30 && magentaExcess > 36) {
-            toClear.push(idx);
-          } else if (rbDiff < 48 && r > g + 16 && b > g + 16) {
-            data[o] = Math.min(r, g + 8);
-            data[o + 2] = Math.min(b, g + 14);
-          }
-        }
-      }
-    }
-    for (let i = 0; i < toClear.length; i++) {
-      data[toClear[i] * 4 + 3] = 0;
-    }
-  }
-
-  let minX = workSize;
-  let minY = workSize;
-  let maxX = -1;
-  let maxY = -1;
-  for (let y = 0; y < workSize; y++) {
-    for (let x = 0; x < workSize; x++) {
-      if (data[(y * workSize + x) * 4 + 3] > 20) {
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
-  }
-  if (maxX <= minX || maxY <= minY) return null;
-
-  wctx.putImageData(imgData, 0, 0);
-
-  const cropW = maxX - minX + 1;
-  const cropH = maxY - minY + 1;
-  const maxDrawW = Math.max(1, spriteW - padPx * 2);
-  const maxDrawH = Math.max(1, spriteH - padPx * 2);
-  const scale = Math.min(maxDrawW / cropW, maxDrawH / cropH);
-  const drawW = Math.round(cropW * scale);
-  const drawH = Math.round(cropH * scale);
-  const drawX = Math.round((spriteW - drawW) / 2);
-  const drawY = Math.round((spriteH - drawH) / 2);
-
-  const [out, octx] = createOffscreen(spriteW, spriteH);
-  octx.imageSmoothingEnabled = true;
-  octx.imageSmoothingQuality = 'high';
-  octx.drawImage(workCanvas, minX, minY, cropW, cropH, drawX, drawY, drawW, drawH);
-
-  const oData = octx.getImageData(0, 0, spriteW, spriteH);
-  for (let i = 0; i < oData.data.length; i += 4) {
-    const a = oData.data[i + 3];
-    if (a < 95) {
-      oData.data[i + 3] = 0;
-    } else if (a < 235) {
-      oData.data[i + 3] = 255;
-    }
-  }
-  octx.putImageData(oData, 0, 0);
-  return out;
+  padPx: number,
+  keyMode: 'magenta' | 'green',
+  onReady: (sprite: HTMLCanvasElement) => void
+): void {
+  runChromaKeyAsync(img, workSize, keyMode, 'normal', (workCanvas, bounds) => {
+    onReady(hardenDownsampledSprite(workCanvas, bounds, spriteW, spriteH, padPx));
+  });
 }
 
 /**
@@ -643,84 +846,106 @@ function extractChromaKeySprite(
  * central battleship hull + independent destructible Left/Right swept gun-wings
  * + battle-charred broken wing-root stubs + white silhouette hit-flash layers.
  */
-function extractBastionBossArt(img: HTMLImageElement): BastionArtSet | null {
+function extractBastionBossArtAsync(
+  img: HTMLImageElement,
+  onReady: (bastion: BastionArtSet) => void
+): void {
   const width = 244;
   const height = 214;
-  const full = extractChromaKeySprite(img, 512, width, height, 3);
-  if (!full) return null;
+  extractChromaKeySpriteAsync(img, 512, width, height, 3, 'magenta', (full) => {
+    const leftCutX = Math.round(width * 0.305);
+    const rightCutX = Math.round(width * 0.695);
+    const wingCutY = Math.round(height * 0.565);
 
-  const leftCutX = Math.round(width * 0.305);
-  const rightCutX = Math.round(width * 0.695);
-  const wingCutY = Math.round(height * 0.565);
+    const [hull, hctx] = createOffscreen(width, height);
+    const [leftWing, lctx] = createOffscreen(width, height);
+    const [rightWing, rctx] = createOffscreen(width, height);
 
-  const [hull, hctx] = createOffscreen(width, height);
-  const [leftWing, lctx] = createOffscreen(width, height);
-  const [rightWing, rctx] = createOffscreen(width, height);
+    hctx.drawImage(full, 0, 0);
+    hctx.clearRect(0, 0, leftCutX, wingCutY);
+    hctx.clearRect(rightCutX, 0, width - rightCutX, wingCutY);
 
-  // Full copy to hull, then carve out left & right upper wing regions
-  hctx.drawImage(full, 0, 0);
-  hctx.clearRect(0, 0, leftCutX, wingCutY);
-  hctx.clearRect(rightCutX, 0, width - rightCutX, wingCutY);
+    lctx.drawImage(full, 0, 0, leftCutX, wingCutY, 0, 0, leftCutX, wingCutY);
+    rctx.drawImage(
+      full,
+      rightCutX,
+      0,
+      width - rightCutX,
+      wingCutY,
+      rightCutX,
+      0,
+      width - rightCutX,
+      wingCutY
+    );
 
-  // Copy exact matching left & right gun-wing silhouettes (zero seam!)
-  lctx.drawImage(full, 0, 0, leftCutX, wingCutY, 0, 0, leftCutX, wingCutY);
-  rctx.drawImage(full, rightCutX, 0, width - rightCutX, wingCutY, rightCutX, 0, width - rightCutX, wingCutY);
+    const buildRuinedStub = (side: 'left' | 'right'): HTMLCanvasElement => {
+      const [stub, sctx] = createOffscreen(width, height);
+      const stubW = 16;
+      const sx = side === 'left' ? leftCutX - stubW : rightCutX;
+      sctx.drawImage(side === 'left' ? leftWing : rightWing, sx, 0, stubW, wingCutY, sx, 0, stubW, wingCutY);
 
-  const buildRuinedStub = (side: 'left' | 'right'): HTMLCanvasElement => {
-    const [stub, sctx] = createOffscreen(width, height);
-    const stubW = 16;
-    const sx = side === 'left' ? leftCutX - stubW : rightCutX;
-    sctx.drawImage(side === 'left' ? leftWing : rightWing, sx, 0, stubW, wingCutY, sx, 0, stubW, wingCutY);
-
-    // Darken torn metal & carve jagged blast silhouette along outer tear edge
-    const sData = sctx.getImageData(0, 0, width, height);
-    const d = sData.data;
-    for (let y = 0; y < wingCutY; y++) {
-      const jag = ((y * 7) % 11) + ((y * 3) % 5);
-      for (let x = sx; x < sx + stubW; x++) {
-        const idx = (y * width + x) * 4;
-        if (d[idx + 3] === 0) continue;
-        const distFromHull = side === 'left' ? leftCutX - x : x - rightCutX;
-        const tearLimit = 6 + (jag % 9);
-        if (distFromHull > tearLimit) {
-          d[idx + 3] = 0;
-        } else if (distFromHull >= tearLimit - 2) {
-          // Glowing charred blast rim
-          d[idx] = 234;
-          d[idx + 1] = 88;
-          d[idx + 2] = 12;
-        } else {
-          // Scorched dark gunmetal
-          d[idx] = Math.round(d[idx] * 0.38);
-          d[idx + 1] = Math.round(d[idx + 1] * 0.36);
-          d[idx + 2] = Math.round(d[idx + 2] * 0.42);
+      const sData = sctx.getImageData(0, 0, width, height);
+      const d = sData.data;
+      for (let y = 0; y < wingCutY; y++) {
+        const jag = ((y * 7) % 11) + ((y * 3) % 5);
+        for (let x = sx; x < sx + stubW; x++) {
+          const idx = (y * width + x) * 4;
+          if (d[idx + 3] === 0) continue;
+          const distFromHull = side === 'left' ? leftCutX - x : x - rightCutX;
+          const tearLimit = 6 + (jag % 9);
+          if (distFromHull > tearLimit) {
+            d[idx + 3] = 0;
+          } else if (distFromHull >= tearLimit - 2) {
+            d[idx] = 234;
+            d[idx + 1] = 88;
+            d[idx + 2] = 12;
+          } else {
+            d[idx] = Math.round(d[idx] * 0.38);
+            d[idx + 1] = Math.round(d[idx + 1] * 0.36);
+            d[idx + 2] = Math.round(d[idx + 2] * 0.42);
+          }
         }
       }
-    }
-    sctx.putImageData(sData, 0, 0);
-    return stub;
-  };
+      sctx.putImageData(sData, 0, 0);
+      return stub;
+    };
 
-  return {
-    hull,
-    hullHitFlash: buildWhiteSilhouette(hull),
-    leftWing,
-    leftWingHitFlash: buildWhiteSilhouette(leftWing),
-    leftWingRuined: buildRuinedStub('left'),
-    rightWing,
-    rightWingHitFlash: buildWhiteSilhouette(rightWing),
-    rightWingRuined: buildRuinedStub('right'),
-    width,
-    height,
-  };
+    onReady({
+      hull,
+      hullHitFlash: buildWhiteSilhouette(hull),
+      leftWing,
+      leftWingHitFlash: buildWhiteSilhouette(leftWing),
+      leftWingRuined: buildRuinedStub('left'),
+      rightWing,
+      rightWingHitFlash: buildWhiteSilhouette(rightWing),
+      rightWingRuined: buildRuinedStub('right'),
+      width,
+      height,
+    });
+  });
 }
 
-function loadImageAsset(url: string, onReady: (img: HTMLImageElement) => void): void {
+function loadImageAsset(
+  url: string,
+  onReady: (img: HTMLImageElement) => void,
+  priority: 'high' | 'normal' = 'normal'
+): void {
   const img = new Image();
   img.decoding = 'async';
-  img.onload = () => {
+  let dispatched = false;
+  const finishLoad = () => {
+    if (dispatched) return;
+    dispatched = true;
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-      onReady(img);
+      enqueuePreprocess(() => onReady(img), priority);
+    }
+  };
+  img.onload = () => {
+    // Decode JPEG off the main thread before ever touching a 2D canvas
+    if (typeof img.decode === 'function') {
+      img.decode().then(finishLoad, finishLoad);
+    } else {
+      finishLoad();
     }
   };
   img.onerror = () => {
@@ -730,8 +955,9 @@ function loadImageAsset(url: string, onReady: (img: HTMLImageElement) => void): 
 }
 
 /**
- * Loads only the requested biome's artwork tiles once (idempotent) so future stages
- * never decode JPEGs or build offscreen canvases during active combat on earlier stages.
+ * Loads only the requested biome's artwork tiles once (idempotent) via off-thread decode,
+ * Web Worker chroma-key extraction, and 1-job-per-frame staggering so stage loads
+ * never cause noticeable stutters during gameplay.
  */
 export function preloadBiomeAssets(biome: BiomeId): void {
   const state = getArtAssets();
@@ -740,6 +966,22 @@ export function preloadBiomeAssets(biome: BiomeId): void {
   startedBiomes.add(biome);
 
   if (biome === 'jungle') {
+    loadImageAsset(
+      ASSET_URLS.jungleFiller,
+      (img) => {
+        state.jungleFiller = buildFeatheredTile(
+          img,
+          PLAYFIELD_WIDTH,
+          JUNGLE_TILE_HEIGHT,
+          0.015,
+          TILE_FEATHER_PX,
+          'rgba(4, 16, 12, 0.14)'
+        );
+        state.loadedCount++;
+      },
+      'high'
+    );
+
     ASSET_URLS.jungle.forEach((url, index) => {
       loadImageAsset(url, (img) => {
         state.jungleTiles[index] = buildFeatheredTile(
@@ -754,26 +996,29 @@ export function preloadBiomeAssets(biome: BiomeId): void {
       });
     });
 
-    loadImageAsset(ASSET_URLS.jungleFiller, (img) => {
-      state.jungleFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        JUNGLE_TILE_HEIGHT,
-        0.015,
-        TILE_FEATHER_PX,
-        'rgba(4, 16, 12, 0.14)'
-      );
-      state.loadedCount++;
-    });
-
     loadImageAsset(ASSET_URLS.bastionBoss, (img) => {
-      const bastion = extractBastionBossArt(img);
-      if (bastion) {
+      extractBastionBossArtAsync(img, (bastion) => {
         state.bastionBoss = bastion;
-      }
-      state.loadedCount++;
+        state.loadedCount++;
+      });
     });
   } else if (biome === 'sea') {
+    loadImageAsset(
+      ASSET_URLS.seaFiller,
+      (img) => {
+        state.seaFiller = buildFeatheredTile(
+          img,
+          PLAYFIELD_WIDTH,
+          BIOME_TILE_HEIGHT,
+          0.018,
+          TILE_FEATHER_PX,
+          'rgba(4, 14, 34, 0.12)'
+        );
+        state.loadedCount++;
+      },
+      'high'
+    );
+
     ASSET_URLS.sea.forEach((url, index) => {
       loadImageAsset(url, (img) => {
         state.seaTiles[index] = buildFeatheredTile(
@@ -788,36 +1033,46 @@ export function preloadBiomeAssets(biome: BiomeId): void {
       });
     });
 
-    loadImageAsset(ASSET_URLS.seaFiller, (img) => {
-      state.seaFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(4, 14, 34, 0.12)'
-      );
-      state.loadedCount++;
-    });
-
     loadImageAsset(ASSET_URLS.castorBoss, (img) => {
-      const castor = extractChromaKeySprite(img, 384, 104, 106, 2);
-      if (castor) {
+      extractChromaKeySpriteAsync(img, 384, 104, 106, 2, 'magenta', (castor) => {
         state.twinsBoss.castor = castor;
         state.twinsBoss.castorHitFlash = buildWhiteSilhouette(castor);
-      }
-      state.loadedCount++;
+        state.loadedCount++;
+      });
     });
 
     loadImageAsset(ASSET_URLS.polluxBoss, (img) => {
-      const pollux = extractChromaKeySprite(img, 384, 104, 106, 2);
-      if (pollux) {
+      extractChromaKeySpriteAsync(img, 384, 104, 106, 2, 'magenta', (pollux) => {
         state.twinsBoss.pollux = pollux;
         state.twinsBoss.polluxHitFlash = buildWhiteSilhouette(pollux);
-      }
-      state.loadedCount++;
+        state.loadedCount++;
+      });
+    });
+
+    loadImageAsset(ASSET_URLS.enemyNaval, (img) => {
+      extractChromaKeySpriteAsync(img, 320, 52, 76, 2, 'magenta', (naval) => {
+        state.enemies.navalShip.sprite = naval;
+        state.enemies.navalShip.hitFlash = buildWhiteSilhouette(naval);
+        state.loadedCount++;
+      });
     });
   } else if (biome === 'asteroid') {
+    loadImageAsset(
+      ASSET_URLS.asteroidFiller,
+      (img) => {
+        state.asteroidFiller = buildFeatheredTile(
+          img,
+          PLAYFIELD_WIDTH,
+          BIOME_TILE_HEIGHT,
+          0.018,
+          TILE_FEATHER_PX,
+          'rgba(6, 4, 16, 0.10)'
+        );
+        state.loadedCount++;
+      },
+      'high'
+    );
+
     loadImageAsset(ASSET_URLS.asteroid, (img) => {
       state.asteroidTile = buildFeatheredTile(
         img,
@@ -830,36 +1085,38 @@ export function preloadBiomeAssets(biome: BiomeId): void {
       state.loadedCount++;
     });
 
-    loadImageAsset(ASSET_URLS.asteroidFiller, (img) => {
-      state.asteroidFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(6, 4, 16, 0.10)'
-      );
-      state.loadedCount++;
-    });
-
     loadImageAsset(ASSET_URLS.drillerHead, (img) => {
-      const head = extractChromaKeySprite(img, 384, 112, 112, 2, 'magenta');
-      if (head) {
+      extractChromaKeySpriteAsync(img, 384, 112, 112, 2, 'magenta', (head) => {
         state.drillerBoss.head = head;
         state.drillerBoss.headHitFlash = buildWhiteSilhouette(head);
-      }
-      state.loadedCount++;
+        state.loadedCount++;
+      });
     });
 
     loadImageAsset(ASSET_URLS.drillerSegment, (img) => {
-      const seg = extractChromaKeySprite(img, 320, 76, 84, 2, 'magenta');
-      if (seg) {
+      extractChromaKeySpriteAsync(img, 320, 76, 84, 2, 'magenta', (seg) => {
         state.drillerBoss.segment = seg;
         state.drillerBoss.segmentHitFlash = buildWhiteSilhouette(seg);
-      }
-      state.loadedCount++;
+        state.loadedCount++;
+      });
     });
   } else if (biome === 'nebula') {
+    loadImageAsset(
+      ASSET_URLS.nebulaFiller,
+      (img) => {
+        state.nebulaFiller = buildFeatheredTile(
+          img,
+          PLAYFIELD_WIDTH,
+          BIOME_TILE_HEIGHT,
+          0.018,
+          TILE_FEATHER_PX,
+          'rgba(6, 6, 20, 0.12)'
+        );
+        state.loadedCount++;
+      },
+      'high'
+    );
+
     loadImageAsset(ASSET_URLS.nebula, (img) => {
       state.nebulaTile = buildFeatheredTile(
         img,
@@ -872,36 +1129,38 @@ export function preloadBiomeAssets(biome: BiomeId): void {
       state.loadedCount++;
     });
 
-    loadImageAsset(ASSET_URLS.nebulaFiller, (img) => {
-      state.nebulaFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(6, 6, 20, 0.12)'
-      );
-      state.loadedCount++;
-    });
-
     loadImageAsset(ASSET_URLS.aegisCore, (img) => {
-      const core = extractChromaKeySprite(img, 448, 156, 156, 2, 'green');
-      if (core) {
+      extractChromaKeySpriteAsync(img, 448, 156, 156, 2, 'green', (core) => {
         state.aegis9Boss.core = core;
         state.aegis9Boss.coreHitFlash = buildWhiteSilhouette(core);
-      }
-      state.loadedCount++;
+        state.loadedCount++;
+      });
     });
 
     loadImageAsset(ASSET_URLS.aegisPrism, (img) => {
-      const prism = extractChromaKeySprite(img, 256, 46, 60, 2, 'green');
-      if (prism) {
+      extractChromaKeySpriteAsync(img, 256, 46, 60, 2, 'green', (prism) => {
         state.aegis9Boss.prism = prism;
         state.aegis9Boss.prismHitFlash = buildWhiteSilhouette(prism);
-      }
-      state.loadedCount++;
+        state.loadedCount++;
+      });
     });
   } else if (biome === 'armada') {
+    loadImageAsset(
+      ASSET_URLS.armadaFiller,
+      (img) => {
+        state.armadaFiller = buildFeatheredTile(
+          img,
+          PLAYFIELD_WIDTH,
+          BIOME_TILE_HEIGHT,
+          0.018,
+          TILE_FEATHER_PX,
+          'rgba(8, 4, 18, 0.10)'
+        );
+        state.loadedCount++;
+      },
+      'high'
+    );
+
     loadImageAsset(ASSET_URLS.armada, (img) => {
       state.armadaTile = buildFeatheredTile(
         img,
@@ -914,25 +1173,12 @@ export function preloadBiomeAssets(biome: BiomeId): void {
       state.loadedCount++;
     });
 
-    loadImageAsset(ASSET_URLS.armadaFiller, (img) => {
-      state.armadaFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(8, 4, 18, 0.10)'
-      );
-      state.loadedCount++;
-    });
-
     loadImageAsset(ASSET_URLS.vesperaQueen, (img) => {
-      const queen = extractChromaKeySprite(img, 512, 184, 184, 3, 'green');
-      if (queen) {
+      extractChromaKeySpriteAsync(img, 512, 184, 184, 3, 'green', (queen) => {
         state.vesperaBoss.queen = queen;
         state.vesperaBoss.queenHitFlash = buildWhiteSilhouette(queen);
-      }
-      state.loadedCount++;
+        state.loadedCount++;
+      });
     });
   }
 }
@@ -941,7 +1187,7 @@ export function getArtAssets(): LoadedArtAssets {
   if (cache) return cache;
 
   const totalCount =
-    ASSET_URLS.jungle.length + ASSET_URLS.sea.length + 17; // 5 fillers + 3 space landmarks + heroShip + 8 boss sprites
+    ASSET_URLS.jungle.length + ASSET_URLS.sea.length + 23; // 5 fillers + 3 space landmarks + heroShip + 8 boss sprites + 6 enemy ship sprites
 
   cache = {
     jungleTiles: ASSET_URLS.jungle.map(() => null),
@@ -955,6 +1201,14 @@ export function getArtAssets(): LoadedArtAssets {
     armadaTile: null,
     armadaFiller: null,
     heroByWeapon: null,
+    enemies: {
+      scout: { sprite: null, hitFlash: null },
+      viper: { sprite: null, hitFlash: null },
+      gunship: { sprite: null, hitFlash: null },
+      escort: { sprite: null, hitFlash: null },
+      freighter: { sprite: null, hitFlash: null },
+      navalShip: { sprite: null, hitFlash: null },
+    },
     bastionBoss: null,
     twinsBoss: {
       castor: null,
@@ -990,14 +1244,43 @@ export function getArtAssets(): LoadedArtAssets {
 
   // Immediately prioritize Hero Starfighter + Stage 1 (Emerald Jungle);
   // Stages 2-5 preload cleanly on demand or in the Scrap Hangar between stages!
-  loadImageAsset(ASSET_URLS.heroShip, (img) => {
-    const frames = extractHeroShipFrames(img);
-    if (frames) {
-      state.heroByWeapon = frames;
-    }
-    state.loadedCount++;
-  });
+  loadImageAsset(
+    ASSET_URLS.heroShip,
+    (img) => {
+      extractHeroShipFramesAsync(img, (frames) => {
+        state.heroByWeapon = frames;
+        state.loadedCount++;
+      });
+    },
+    'high'
+  );
   preloadBiomeAssets('jungle');
+
+  // High-detail 16-bit enemy starfighters extracted asynchronously via Web Worker
+  const enemyConfigs: Array<{
+    key: Exclude<EnemyArtKey, 'navalShip'>;
+    url: string;
+    workSize: number;
+    w: number;
+    h: number;
+    mode: 'green' | 'magenta';
+  }> = [
+    { key: 'scout', url: ASSET_URLS.enemyScout, workSize: 256, w: 42, h: 38, mode: 'green' },
+    { key: 'viper', url: ASSET_URLS.enemyViper, workSize: 256, w: 44, h: 40, mode: 'green' },
+    { key: 'gunship', url: ASSET_URLS.enemyGunship, workSize: 320, w: 56, h: 52, mode: 'green' },
+    { key: 'escort', url: ASSET_URLS.enemyEscort, workSize: 320, w: 48, h: 56, mode: 'magenta' },
+    { key: 'freighter', url: ASSET_URLS.enemyFreighter, workSize: 320, w: 48, h: 60, mode: 'magenta' },
+  ];
+
+  for (const cfg of enemyConfigs) {
+    loadImageAsset(cfg.url, (img) => {
+      extractChromaKeySpriteAsync(img, cfg.workSize, cfg.w, cfg.h, 2, cfg.mode, (sprite) => {
+        state.enemies[cfg.key].sprite = sprite;
+        state.enemies[cfg.key].hitFlash = buildWhiteSilhouette(sprite);
+        state.loadedCount++;
+      });
+    });
+  }
 
   return cache;
 }

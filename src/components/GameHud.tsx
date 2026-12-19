@@ -32,37 +32,41 @@ export function GameHud({
   onRestart,
 }: GameHudProps) {
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-2.5 sm:p-4">
+    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-2 sm:p-4">
       {/* TOP PERIMETER BAR */}
-      <div className="flex items-start justify-between gap-2 w-full">
+      <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-1.5 sm:gap-2 w-full">
         {/* Top-Left: Score, Combo & Stage */}
-        <div className="flex flex-col gap-1 bg-[#080D20]/85 border-2 border-cyan-500/50 px-3 py-2 min-w-[148px] sm:min-w-[196px]">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="font-pixel text-[9px] text-cyan-300">SCORE</span>
+        <div className="flex flex-col gap-0.5 sm:gap-1 bg-[#080D20]/85 border-2 border-cyan-500/50 px-2 py-1.5 sm:px-3 sm:py-2 sm:min-w-[196px] shrink-0 max-w-[54vw] sm:max-w-none">
+          <div className="flex items-baseline justify-between gap-2 sm:gap-3">
+            <span className="font-pixel text-[8px] sm:text-[9px] text-cyan-300">SCORE</span>
             {hud.multiplier > 1 && (
-              <span className="font-pixel text-[9px] text-amber-300">
-                ×{hud.multiplier} CHAIN
+              <span className="font-pixel text-[8px] sm:text-[9px] text-amber-300 whitespace-nowrap">
+                ×{hud.multiplier}
+                <span className="hidden sm:inline"> CHAIN</span>
               </span>
             )}
           </div>
           <div
-            className="font-pixel text-sm sm:text-base text-white hud-stroke"
+            className="font-pixel text-xs sm:text-base text-white hud-stroke"
             data-testid="hud-score"
           >
             {hud.score.toLocaleString()}
           </div>
-          <div className="text-[11px] font-semibold text-slate-300 tracking-wide">
+          <div className="text-[10px] sm:text-[11px] leading-tight font-semibold text-slate-300 tracking-wide truncate">
             Stage {hud.stageNumber}: {hud.stageName}
             {hud.loop > 1 ? ` · Loop ${hud.loop}` : ''}
           </div>
-          <div className="mt-1 pt-1.5 border-t border-slate-700/80 flex items-center justify-between gap-2 pointer-events-auto">
-            <div className="flex items-center gap-1.5" aria-label={`Lives ${hud.lives} of ${hud.maxLives}`}>
-              <ArcadeCoinIcon className="w-3.5 h-3.5 shrink-0" />
+          <div className="mt-1 pt-1 sm:pt-1.5 border-t border-slate-700/80 flex items-center justify-between gap-1.5 sm:gap-2 pointer-events-auto">
+            <div
+              className="flex items-center gap-1 sm:gap-1.5 min-w-0"
+              aria-label={`Lives ${hud.lives} of ${hud.maxLives}`}
+            >
+              <ArcadeCoinIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
               <span
-                className="font-pixel text-[9px] text-amber-300 whitespace-nowrap"
+                className="font-pixel text-[8px] sm:text-[9px] text-amber-300 whitespace-nowrap"
                 data-testid="hud-lives"
               >
-                LIVES ×{hud.lives}
+                <span className="hidden sm:inline">LIVES </span>×{hud.lives}
               </span>
             </div>
             <button
@@ -75,30 +79,36 @@ export function GameHud({
                 e.currentTarget.blur();
                 onInsertCoin();
               }}
-              className={`px-1.5 py-0.5 font-pixel text-[8px] border transition-colors whitespace-nowrap ${
+              className={`px-1.5 py-0.5 font-pixel text-[7px] sm:text-[8px] border transition-colors whitespace-nowrap shrink-0 ${
                 hud.lives >= hud.maxLives
                   ? 'bg-[#0B1226] border-slate-700 text-slate-500 cursor-not-allowed'
                   : 'bg-[#2A1B05]/95 hover:bg-[#3F2908] border-amber-400 text-amber-200 cursor-pointer'
               }`}
             >
-              {hud.lives >= hud.maxLives ? 'MAX' : '+COIN [C]'}
+              {hud.lives >= hud.maxLives ? (
+                'MAX'
+              ) : (
+                <>
+                  +COIN<span className="hidden sm:inline"> [C]</span>
+                </>
+              )}
             </button>
           </div>
         </div>
 
-        {/* Top-Center: Boss HP Bar OR Stage Banner */}
-        <div className="flex-1 flex flex-col items-center px-1 max-w-md mx-auto">
+        {/* Top-Center: Boss HP Bar OR Stage Banner (wraps cleanly onto Row 2 on mobile) */}
+        <div className="order-last sm:order-none w-full sm:w-auto sm:flex-1 flex flex-col items-center px-0 sm:px-1 sm:max-w-md sm:mx-auto">
           {hud.bossActive && (
-            <div className="w-full bg-[#13081F]/90 border-2 border-rose-500/80 px-3 py-1.5 shadow-lg">
+            <div className="w-full bg-[#13081F]/90 border-2 border-rose-500/80 px-2.5 py-1 sm:px-3 sm:py-1.5 shadow-lg">
               <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="font-pixel text-[9px] sm:text-[10px] text-rose-300 truncate">
+                <span className="font-pixel text-[8px] sm:text-[10px] text-rose-300 truncate">
                   {hud.bossName}
                 </span>
-                <span className="font-pixel text-[9px] text-amber-300 whitespace-nowrap">
+                <span className="font-pixel text-[8px] sm:text-[9px] text-amber-300 whitespace-nowrap shrink-0">
                   PHASE {hud.bossPhase}
                 </span>
               </div>
-              <div className="w-full h-3 bg-[#090410] border border-rose-900 overflow-hidden">
+              <div className="w-full h-2.5 sm:h-3 bg-[#090410] border border-rose-900 overflow-hidden">
                 <div
                   className="h-full bg-rose-500"
                   style={{ width: `${Math.max(0, Math.min(100, Math.round(hud.bossHpRatio * 100)))}%` }}
@@ -108,18 +118,20 @@ export function GameHud({
           )}
 
           {hud.bossWarning && (
-            <div className="mt-1 bg-[#2A0812]/95 border-2 border-amber-400 px-4 py-2 text-center animate-warning">
-              <div className="font-pixel text-xs sm:text-sm text-amber-300">
+            <div className="mt-0.5 sm:mt-1 bg-[#2A0812]/95 border-2 border-amber-400 px-3 py-1.5 sm:px-4 sm:py-2 text-center animate-warning">
+              <div className="font-pixel text-[10px] sm:text-sm text-amber-300">
                 WARNING · BOSS APPROACHING
               </div>
-              <div className="text-xs font-bold text-rose-200 mt-0.5">{hud.bossWarningText}</div>
+              <div className="text-[11px] sm:text-xs font-bold text-rose-200 mt-0.5">
+                {hud.bossWarningText}
+              </div>
             </div>
           )}
 
           {!hud.bossActive && !hud.bossWarning && hud.stageBanner && (
-            <div className="bg-[#080F24]/90 border-2 border-cyan-400/75 px-4 py-2 text-center">
-              <div className="font-pixel text-[11px] sm:text-xs text-cyan-200">{hud.stageBanner}</div>
-              <div className="text-[11px] font-semibold text-amber-300 mt-0.5">
+            <div className="bg-[#080F24]/90 border-2 border-cyan-400/75 px-3 py-1.5 sm:px-4 sm:py-2 text-center">
+              <div className="font-pixel text-[10px] sm:text-xs text-cyan-200">{hud.stageBanner}</div>
+              <div className="text-[10px] sm:text-[11px] font-semibold text-amber-300 mt-0.5">
                 {STAGES[hud.stageNumber - 1]?.subtitle}
               </div>
             </div>
@@ -127,34 +139,38 @@ export function GameHud({
         </div>
 
         {/* Top-Right: Scrap, Hull/Shield Sockets & Compact Utility Buttons */}
-        <div className="flex items-start gap-2">
-          <div className="flex flex-col items-end gap-1.5 bg-[#080D20]/85 border-2 border-amber-400/55 px-3 py-2">
-            <div className="flex items-center gap-1.5">
-              <ScrapGearIcon className="w-4 h-4 shrink-0" />
-              <span className="font-pixel text-[9px] text-amber-300">SCRAP</span>
+        <div className="flex items-start gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex flex-col items-end gap-1 sm:gap-1.5 bg-[#080D20]/85 border-2 border-amber-400/55 px-2 py-1.5 sm:px-3 sm:py-2">
+            <div className="flex items-center gap-1 sm:gap-1.5">
+              <ScrapGearIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="font-pixel text-[8px] sm:text-[9px] text-amber-300">SCRAP</span>
               <span
-                className="font-pixel text-xs sm:text-sm text-amber-200 ml-1"
+                className="font-pixel text-[10px] sm:text-sm text-amber-200 ml-0.5 sm:ml-1"
                 data-testid="hud-scrap"
               >
                 {hud.scrap}G
               </span>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-1.5 sm:gap-2.5">
               <div className="flex items-center gap-0.5" aria-label={`Hull ${hud.hull} of ${hud.maxHull}`}>
                 {Array.from({ length: hud.maxHull }).map((_, i) => (
-                  <HullCoreIcon key={`hull-${i}`} filled={i < hud.hull} className="w-4 h-4" />
+                  <HullCoreIcon key={`hull-${i}`} filled={i < hud.hull} className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 ))}
               </div>
               <div className="flex items-center gap-0.5" aria-label={`Shield ${hud.shield} of ${hud.maxShield}`}>
                 {Array.from({ length: hud.maxShield }).map((_, i) => (
-                  <ShieldSocketIcon key={`sh-${i}`} filled={i < hud.shield} className="w-4 h-4" />
+                  <ShieldSocketIcon
+                    key={`sh-${i}`}
+                    filled={i < hud.shield}
+                    className="w-3.5 h-3.5 sm:w-4 sm:h-4"
+                  />
                 ))}
               </div>
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-1.5 pointer-events-auto">
+          <div className="grid grid-cols-2 sm:flex sm:flex-row gap-1 sm:gap-1.5 pointer-events-auto">
             <button
               type="button"
               tabIndex={-1}
@@ -165,17 +181,17 @@ export function GameHud({
                 e.currentTarget.blur();
                 onToggleMusicMute();
               }}
-              className={`relative w-9 h-9 flex items-center justify-center border-2 cursor-pointer ${
+              className={`relative w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center border-2 cursor-pointer ${
                 hud.musicMuted
                   ? 'bg-[#210D1B]/90 hover:bg-[#321428] border-rose-500/70 text-rose-300'
                   : 'bg-[#0A1128]/90 hover:bg-[#172554] border-cyan-500/60 text-cyan-200'
               }`}
             >
-              <Music className="w-4 h-4" />
+              <Music className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               {hud.musicMuted && (
                 <span
                   aria-hidden="true"
-                  className="absolute w-5 h-0.5 bg-rose-400 rotate-45 pointer-events-none"
+                  className="absolute w-4 sm:w-5 h-0.5 bg-rose-400 rotate-45 pointer-events-none"
                 />
               )}
             </button>
@@ -188,9 +204,13 @@ export function GameHud({
                 e.currentTarget.blur();
                 onToggleMute();
               }}
-              className="w-9 h-9 flex items-center justify-center bg-[#0A1128]/90 hover:bg-[#172554] border-2 border-cyan-500/60 text-cyan-200 cursor-pointer"
+              className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center bg-[#0A1128]/90 hover:bg-[#172554] border-2 border-cyan-500/60 text-cyan-200 cursor-pointer"
             >
-              {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              {hud.muted ? (
+                <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              )}
             </button>
             <button
               type="button"
@@ -201,9 +221,9 @@ export function GameHud({
                 e.currentTarget.blur();
                 onTogglePause();
               }}
-              className="w-9 h-9 flex items-center justify-center bg-[#0A1128]/90 hover:bg-[#172554] border-2 border-cyan-500/60 text-cyan-200 cursor-pointer"
+              className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center bg-[#0A1128]/90 hover:bg-[#172554] border-2 border-cyan-500/60 text-cyan-200 cursor-pointer"
             >
-              <Pause className="w-4 h-4" />
+              <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
             <button
               type="button"
@@ -214,18 +234,18 @@ export function GameHud({
                 e.currentTarget.blur();
                 onRestart();
               }}
-              className="w-9 h-9 flex items-center justify-center bg-[#0A1128]/90 hover:bg-[#172554] border-2 border-amber-500/60 text-amber-200 cursor-pointer"
+              className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center bg-[#0A1128]/90 hover:bg-[#172554] border-2 border-amber-500/60 text-amber-200 cursor-pointer"
             >
-              <RotateCcw className="w-4 h-4" />
+              <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
           </div>
         </div>
       </div>
 
       {/* BOTTOM PERIMETER DOCK: Weapon Selector + EMP Nova + Overdrive */}
-      <div className="flex items-end justify-between gap-2 w-full">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-1.5 sm:gap-2 w-full">
         {/* Bottom-Left: Weapon Switcher (1-4) & EMP Bomb Trigger (X) */}
-        <div className="flex items-end gap-2 pointer-events-auto">
+        <div className="order-2 sm:order-1 flex items-end justify-between sm:justify-start gap-1.5 sm:gap-2 w-full sm:w-auto pointer-events-auto">
           <div className="flex items-center gap-1 bg-[#080D20]/88 border-2 border-slate-700 p-1">
             {WEAPON_LIST.map((w) => {
               const lv = hud.weapons[w.id];
@@ -242,7 +262,7 @@ export function GameHud({
                     e.currentTarget.blur();
                     onSelectWeapon(w.id);
                   }}
-                  className={`flex flex-col items-center justify-center px-2 py-1 min-w-[52px] sm:min-w-[64px] border transition-colors ${
+                  className={`flex flex-col items-center justify-center px-1.5 sm:px-2 py-1 min-w-[46px] sm:min-w-[64px] border transition-colors ${
                     active
                       ? 'bg-[#16254A] border-cyan-300 text-white'
                       : unlocked
@@ -250,11 +270,13 @@ export function GameHud({
                         : 'bg-[#070B18] border-slate-800/80 text-slate-600 opacity-50 cursor-not-allowed'
                   }`}
                 >
-                  <div className="flex items-center gap-1">
-                    <span className="font-pixel text-[8px] text-slate-400">{w.keyNum}</span>
-                    <WeaponGlyph weapon={w.id} className="w-4 h-4" />
+                  <div className="flex items-center gap-0.5 sm:gap-1">
+                    <span className="font-pixel text-[7px] sm:text-[8px] text-slate-400">
+                      {w.keyNum}
+                    </span>
+                    <WeaponGlyph weapon={w.id} className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   </div>
-                  <span className="font-pixel text-[8px] mt-0.5 whitespace-nowrap">
+                  <span className="font-pixel text-[7px] sm:text-[8px] mt-0.5 whitespace-nowrap">
                     {unlocked ? `LV${lv}` : 'LOCK'}
                   </span>
                 </button>
@@ -271,7 +293,7 @@ export function GameHud({
               e.currentTarget.blur();
               onTriggerEmp();
             }}
-            className={`flex items-center gap-1.5 px-2.5 py-2 border-2 transition-colors ${
+            className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-2 border-2 transition-colors shrink-0 ${
               hud.empBombs > 0
                 ? 'bg-[#0A1836]/92 border-cyan-400 text-cyan-100 hover:bg-[#102652] cursor-pointer'
                 : 'bg-[#080D1E]/80 border-slate-800 text-slate-500 cursor-not-allowed'
@@ -279,28 +301,30 @@ export function GameHud({
           >
             <div className="flex items-center gap-0.5">
               {Array.from({ length: Math.min(5, Math.max(3, hud.empBombs)) }).map((_, i) => (
-                <EmpBombIcon key={`emp-${i}`} filled={i < hud.empBombs} className="w-4 h-4" />
+                <EmpBombIcon key={`emp-${i}`} filled={i < hud.empBombs} className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               ))}
             </div>
-            <span className="font-pixel text-[9px] whitespace-nowrap">EMP [X]</span>
+            <span className="font-pixel text-[8px] sm:text-[9px] whitespace-nowrap">
+              EMP<span className="hidden sm:inline"> [X]</span>
+            </span>
           </button>
         </div>
 
         {/* Bottom-Right: Overdrive Gauge & Wave Status */}
-        <div className="flex flex-col items-end gap-1 bg-[#080D20]/88 border-2 border-slate-700 px-3 py-2 min-w-[140px] sm:min-w-[180px]">
+        <div className="order-1 sm:order-2 self-end flex flex-col items-end gap-1 bg-[#080D20]/88 border-2 border-slate-700 px-2.5 py-1.5 sm:px-3 sm:py-2 min-w-[144px] sm:min-w-[180px]">
           <div className="flex items-center justify-between w-full gap-2">
             <span
-              className={`font-pixel text-[9px] ${
+              className={`font-pixel text-[8px] sm:text-[9px] ${
                 hud.overdriveActive ? 'text-amber-300' : 'text-cyan-300'
               }`}
             >
               {hud.overdriveActive ? 'OVERDRIVE 2X' : 'OVERDRIVE'}
             </span>
-            <span className="font-pixel text-[9px] text-slate-300">
+            <span className="font-pixel text-[8px] sm:text-[9px] text-slate-300">
               {hud.bossActive ? 'BOSS' : `W${hud.waveNumber}/${hud.totalWaves}`}
             </span>
           </div>
-          <div className="w-full h-2.5 bg-[#060917] border border-slate-700 overflow-hidden">
+          <div className="w-full h-2 sm:h-2.5 bg-[#060917] border border-slate-700 overflow-hidden">
             <div
               className={`h-full ${
                 hud.overdriveActive ? 'bg-amber-400' : 'bg-cyan-400'
@@ -309,7 +333,7 @@ export function GameHud({
             />
           </div>
           {hud.powerSurgeTimer > 0 && (
-            <span className="font-pixel text-[8px] text-amber-300">
+            <span className="font-pixel text-[7px] sm:text-[8px] text-amber-300">
               POWER SURGE {hud.powerSurgeTimer.toFixed(1)}S
             </span>
           )}

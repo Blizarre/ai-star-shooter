@@ -536,6 +536,10 @@ export class ChiptuneAudio {
   private lastExplodeBigTime = -1;
   private lastScrapSfxTime = -1;
   private overdriveBoost = false;
+  private activeSfxVoices = 0;
+
+  private static readonly MAX_NORMAL_SFX_VOICES = 10;
+  private static readonly MAX_PRIORITY_SFX_VOICES = 16;
 
   public isMuted(): boolean {
     return this.muted;
@@ -889,9 +893,11 @@ export class ChiptuneAudio {
     osc.frequency.setValueAtTime(freq, startTime);
 
     // Expressive vibrato only on long held notes
+    let vibOsc: OscillatorNode | null = null;
+    let vibGain: GainNode | null = null;
     if (addVibrato && duration > 0.2) {
-      const vibOsc = ctx.createOscillator();
-      const vibGain = ctx.createGain();
+      vibOsc = ctx.createOscillator();
+      vibGain = ctx.createGain();
       vibOsc.frequency.value = 5.8;
       vibGain.gain.setValueAtTime(0.01, startTime);
       vibGain.gain.linearRampToValueAtTime(freq * 0.0085, startTime + duration * 0.65);
@@ -918,6 +924,13 @@ export class ChiptuneAudio {
     env.connect(this.musicBus);
     if (this.echoSend) env.connect(this.echoSend);
 
+    osc.onended = () => {
+      osc.disconnect();
+      filter.disconnect();
+      env.disconnect();
+      if (vibOsc) vibOsc.disconnect();
+      if (vibGain) vibGain.disconnect();
+    };
     osc.start(startTime);
     osc.stop(startTime + duration + 0.05);
   }
@@ -951,6 +964,11 @@ export class ChiptuneAudio {
     filter.connect(env);
     env.connect(this.musicBus);
 
+    osc.onended = () => {
+      osc.disconnect();
+      filter.disconnect();
+      env.disconnect();
+    };
     osc.start(startTime);
     osc.stop(startTime + duration + 0.03);
   }
@@ -983,12 +1001,21 @@ export class ChiptuneAudio {
     env.connect(this.musicBus);
     if (this.echoSend) env.connect(this.echoSend);
 
+    let remaining = midiNotes.length;
     for (let i = 0; i < midiNotes.length; i++) {
       const osc = ctx.createOscillator();
       osc.type = i % 2 === 0 ? 'sawtooth' : 'triangle';
       const freq = midiToFreq(midiNotes[i] + transpose);
       osc.frequency.setValueAtTime(freq * (i % 2 === 0 ? 1.002 : 0.998), startTime);
       osc.connect(filter);
+      osc.onended = () => {
+        osc.disconnect();
+        remaining--;
+        if (remaining <= 0) {
+          filter.disconnect();
+          env.disconnect();
+        }
+      };
       osc.start(startTime);
       osc.stop(startTime + duration + 0.1);
     }
@@ -1021,11 +1048,20 @@ export class ChiptuneAudio {
     env.connect(this.musicBus);
     if (this.echoSend) env.connect(this.echoSend);
 
+    let remaining = count;
     for (let i = 0; i < count; i++) {
       const osc = ctx.createOscillator();
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(midiToFreq(midiNotes[i] + transpose), startTime);
       osc.connect(filter);
+      osc.onended = () => {
+        osc.disconnect();
+        remaining--;
+        if (remaining <= 0) {
+          filter.disconnect();
+          env.disconnect();
+        }
+      };
       osc.start(startTime);
       osc.stop(startTime + duration + 0.04);
     }
@@ -1054,6 +1090,10 @@ export class ChiptuneAudio {
     env.connect(this.musicBus);
     if (this.echoSend) env.connect(this.echoSend);
 
+    osc.onended = () => {
+      osc.disconnect();
+      env.disconnect();
+    };
     osc.start(startTime);
     osc.stop(startTime + duration + 0.02);
   }
@@ -1083,6 +1123,10 @@ export class ChiptuneAudio {
     gain.connect(this.musicBus);
     if (sendToEcho && this.echoSend) gain.connect(this.echoSend);
 
+    src.onended = () => {
+      src.disconnect();
+      gain.disconnect();
+    };
     src.start(time);
   }
 
@@ -1176,9 +1220,16 @@ export class ChiptuneAudio {
     filterFreq: number,
     filterType: BiquadFilterType,
     destination: AudioNode,
-    sendToEcho: boolean
+    sendToEcho: boolean,
+    priority = false
   ): void {
     if (!this.ctx || !this.noiseBuffer) return;
+    const isSfx = destination === this.sfxBus;
+    if (isSfx) {
+      const cap = priority ? ChiptuneAudio.MAX_PRIORITY_SFX_VOICES : ChiptuneAudio.MAX_NORMAL_SFX_VOICES;
+      if (this.activeSfxVoices >= cap) return;
+      this.activeSfxVoices++;
+    }
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -1196,6 +1247,14 @@ export class ChiptuneAudio {
     gain.connect(destination);
     if (sendToEcho && this.echoSend) gain.connect(this.echoSend);
 
+    src.onended = () => {
+      src.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+      if (isSfx && this.activeSfxVoices > 0) {
+        this.activeSfxVoices--;
+      }
+    };
     src.start(startTime, Math.random() * 0.4, duration + 0.02);
   }
 
@@ -1210,26 +1269,44 @@ export class ChiptuneAudio {
     duration: number,
     volume: number,
     startTime: number,
-    filterFreq = 4500
+    filterFreq = 4500,
+    priority = false
   ): void {
     if (!this.ctx || !this.sfxBus || this.muted) return;
+    const cap = priority ? ChiptuneAudio.MAX_PRIORITY_SFX_VOICES : ChiptuneAudio.MAX_NORMAL_SFX_VOICES;
+    if (this.activeSfxVoices >= cap) return;
+    this.activeSfxVoices++;
+
     const ctx = this.ctx;
     const osc = ctx.createOscillator();
     osc.type = type;
     osc.frequency.setValueAtTime(startFreq, startTime);
     osc.frequency.exponentialRampToValueAtTime(Math.max(32, endFreq), startTime + duration);
 
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(filterFreq, startTime);
-
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(volume, startTime);
     gain.gain.exponentialRampToValueAtTime(0.0008, startTime + duration);
 
-    osc.connect(filter);
-    filter.connect(gain);
+    let filter: BiquadFilterNode | null = null;
+    if (filterFreq < 4500) {
+      filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(filterFreq, startTime);
+      osc.connect(filter);
+      filter.connect(gain);
+    } else {
+      osc.connect(gain);
+    }
     gain.connect(this.sfxBus);
+
+    osc.onended = () => {
+      osc.disconnect();
+      if (filter) filter.disconnect();
+      gain.disconnect();
+      if (this.activeSfxVoices > 0) {
+        this.activeSfxVoices--;
+      }
+    };
     osc.start(startTime);
     osc.stop(startTime + duration + 0.015);
   }
@@ -1279,8 +1356,8 @@ export class ChiptuneAudio {
       this.lastExplodeSmallTime = now;
     }
     // Deep sub-boom + mid crunch + filtered blast noise
-    this.playSfxVoice(big ? 145 : 195, 32, 'sine', big ? 0.36 : 0.16, big ? 0.24 : 0.13, now, 900);
-    this.playSfxVoice(big ? 210 : 280, 48, 'sawtooth', big ? 0.26 : 0.12, big ? 0.14 : 0.08, now, 1400);
+    this.playSfxVoice(big ? 145 : 195, 32, 'sine', big ? 0.36 : 0.16, big ? 0.24 : 0.13, now, 900, big);
+    this.playSfxVoice(big ? 210 : 280, 48, 'sawtooth', big ? 0.26 : 0.12, big ? 0.14 : 0.08, now, 1400, big);
     this.playFilteredNoise(
       big ? 0.42 : 0.17,
       big ? 0.26 : 0.14,
@@ -1288,6 +1365,7 @@ export class ChiptuneAudio {
       big ? 750 : 1400,
       'lowpass',
       this.sfxBus,
+      big,
       big
     );
   }
@@ -1313,29 +1391,29 @@ export class ChiptuneAudio {
     if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
-      this.playSfxVoice(f, f * 1.01, 'sawtooth', 0.11, 0.075, now + idx * 0.055, 4200);
-      this.playSfxVoice(f * 2, f * 2.01, 'sine', 0.1, 0.04, now + idx * 0.055, 5800);
+      this.playSfxVoice(f, f * 1.01, 'sawtooth', 0.11, 0.075, now + idx * 0.055, 4200, true);
+      this.playSfxVoice(f * 2, f * 2.01, 'sine', 0.1, 0.04, now + idx * 0.055, 5800, true);
     });
   }
 
   public sfxEmpBomb(): void {
     if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    this.playSfxVoice(740, 44, 'sawtooth', 0.52, 0.22, now, 3200);
-    this.playSfxVoice(1480, 120, 'triangle', 0.44, 0.14, now, 4800);
-    this.playFilteredNoise(0.45, 0.22, now, 1100, 'bandpass', this.sfxBus, true);
+    this.playSfxVoice(740, 44, 'sawtooth', 0.52, 0.22, now, 3200, true);
+    this.playSfxVoice(1480, 120, 'triangle', 0.44, 0.14, now, 4800, true);
+    this.playFilteredNoise(0.45, 0.22, now, 1100, 'bandpass', this.sfxBus, true, true);
   }
 
   public sfxPlayerHurt(shieldAbsorbed: boolean): void {
     if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (shieldAbsorbed) {
-      this.playSfxVoice(1040, 310, 'triangle', 0.18, 0.16, now, 4500);
-      this.playSfxVoice(1560, 460, 'sine', 0.16, 0.09, now, 5200);
-      this.playFilteredNoise(0.09, 0.09, now, 3200, 'bandpass', this.sfxBus, false);
+      this.playSfxVoice(1040, 310, 'triangle', 0.18, 0.16, now, 4500, true);
+      this.playSfxVoice(1560, 460, 'sine', 0.16, 0.09, now, 5200, true);
+      this.playFilteredNoise(0.09, 0.09, now, 3200, 'bandpass', this.sfxBus, false, true);
     } else {
-      this.playSfxVoice(260, 48, 'sawtooth', 0.32, 0.22, now, 1500);
-      this.playFilteredNoise(0.28, 0.22, now, 780, 'lowpass', this.sfxBus, true);
+      this.playSfxVoice(260, 48, 'sawtooth', 0.32, 0.22, now, 1500, true);
+      this.playFilteredNoise(0.28, 0.22, now, 780, 'lowpass', this.sfxBus, true, true);
     }
   }
 
@@ -1344,8 +1422,8 @@ export class ChiptuneAudio {
     const now = this.ctx.currentTime;
     for (let i = 0; i < 3; i++) {
       const t = now + i * 0.34;
-      this.playSfxVoice(392, 698, 'sawtooth', 0.24, 0.14, t, 2800);
-      this.playSfxVoice(196, 349, 'sawtooth', 0.24, 0.1, t, 1400);
+      this.playSfxVoice(392, 698, 'sawtooth', 0.24, 0.14, t, 2800, true);
+      this.playSfxVoice(196, 349, 'sawtooth', 0.24, 0.1, t, 1400, true);
     }
   }
 

@@ -1317,12 +1317,16 @@ function drawJungleBiome(ctx: CanvasRenderingContext2D, scrollDist: number, time
     // Live 16-bit sunlit canopy motes & shimmering rainforest fireflies for parallax depth
     const scrollShift = scrollDist * 1.28;
     const t14 = time * 1.4;
+    let lastMoteColor = '';
     for (let i = 0; i < JUNGLE_MOTES.length; i++) {
       const m = JUNGLE_MOTES[i];
       const mx =
         ((m.baseX + Math.sin(t14 + m.phase) * 14 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
       const my = ((m.baseY + scrollShift) % PLAYFIELD_HEIGHT) | 0;
-      ctx.fillStyle = m.color;
+      if (m.color !== lastMoteColor) {
+        ctx.fillStyle = m.color;
+        lastMoteColor = m.color;
+      }
       ctx.fillRect(mx, my, 2, 2);
     }
     return;
@@ -1450,16 +1454,22 @@ function drawSeaWaterCityBiome(ctx: CanvasRenderingContext2D, scrollDist: number
   if (art.seaFiller || readySea.length > 0) {
     drawPacedBiomeStrip(ctx, readySea, art.seaFiller, BIOME_TILE_HEIGHT, scrollDist);
 
-    // Animated sunlit sparkling ocean glints scrolling smoothly over the water
+    // Animated sunlit sparkling ocean glints (2 fillStyle batches instead of per-glint churn)
     const scrollShift = scrollDist * 1.05;
     const t16 = time * 1.6;
-    const t5 = (time * 5) | 0;
-    for (let i = 0; i < SEA_GLINTS.length; i++) {
+    const parity = ((time * 5) | 0) & 1;
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.65)';
+    for (let i = parity; i < SEA_GLINTS.length; i += 2) {
       const g = SEA_GLINTS[i];
       const sx = ((g.baseX + Math.sin(t16 + g.phase) * 8 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
       const sy = ((g.baseY + scrollShift) % PLAYFIELD_HEIGHT) | 0;
-      ctx.fillStyle =
-        (t5 + i) % 2 === 0 ? 'rgba(224, 242, 254, 0.65)' : 'rgba(56, 189, 248, 0.5)';
+      ctx.fillRect(sx, sy, 6, 2);
+    }
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.5)';
+    for (let i = 1 - parity; i < SEA_GLINTS.length; i += 2) {
+      const g = SEA_GLINTS[i];
+      const sx = ((g.baseX + Math.sin(t16 + g.phase) * 8 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
+      const sy = ((g.baseY + scrollShift) % PLAYFIELD_HEIGHT) | 0;
       ctx.fillRect(sx, sy, 6, 2);
     }
     return;

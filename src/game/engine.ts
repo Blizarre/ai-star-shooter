@@ -24,6 +24,7 @@ import {
   getStageConfig,
   getStageEnemyHpScale,
   getWeaponTuning,
+  hasHudSnapshotChanged,
   isBossCoreInvincible,
   isEnemyOnScreenTargetable,
   loadHighScores,
@@ -32,6 +33,7 @@ import {
   MISSILE_LOCK_TOP_Y,
   pointToSegmentDistSq,
   resolveShipDestruction,
+  smoothFrameDelta,
 } from './rules';
 import { getBossSprites, type BossSpriteSet } from './bossSprites';
 import { GamepadPoller } from './gamepad';
@@ -48,6 +50,9 @@ import type {
   UpgradeState,
   WeaponId,
 } from './types';
+
+const LASER_TELEGRAPH_DASH: number[] = [8, 6];
+const EMPTY_DASH: number[] = [];
 
 interface Bullet {
   x: number;
@@ -335,6 +340,8 @@ export class StarXEngine {
 
   private upgradesVersion = 0;
   private lastHudPushTime = -1;
+  private lastHudSnapshot: HudSnapshot | null = null;
+  private lastSmoothedDt = 0;
   private hudDirty = true;
   private gamepad = new GamepadPoller();
   private lastGamepadConnected = false;
@@ -374,14 +381,18 @@ export class StarXEngine {
   public startLoop(): void {
     if (this.rafId !== null) return;
     this.lastTimestamp = performance.now();
+    this.lastSmoothedDt = 0;
     this.pushHud(true);
     const tick = (now: number) => {
       const rawDt = (now - this.lastTimestamp) / 1000;
       this.lastTimestamp = now;
       if (this.phase !== 'paused') {
-        const dt = Math.min(Math.max(rawDt, 0), 0.05);
+        const dt = smoothFrameDelta(rawDt, this.lastSmoothedDt);
+        this.lastSmoothedDt = dt;
         this.update(dt);
         this.render();
+      } else {
+        this.lastSmoothedDt = 0;
       }
       this.rafId = window.requestAnimationFrame(tick);
     };
@@ -1780,20 +1791,25 @@ export class StarXEngine {
     if (b.id === 'bastion') {
       // Stage 1: Ironclad Bastion (Hovering Dreadnought)
       b.x = PLAYFIELD_WIDTH * 0.5 + Math.sin(b.age * 0.85) * 98;
-      const aliveWings = b.parts.filter((p) => p.alive);
-      if (aliveWings.length === 0) {
+      let aliveWingCount = 0;
+      for (let i = 0; i < b.parts.length; i++) {
+        if (b.parts[i].alive) aliveWingCount++;
+      }
+      if (aliveWingCount === 0) {
         b.phase = 2;
       }
       this.syncBossParts(b, dt);
 
       // Wing cannons fire staggered bursts
-      for (const wing of aliveWings) {
+      for (let i = 0; i < b.parts.length; i++) {
+        const wing = b.parts[i];
+        if (!wing.alive) continue;
         wing.fireCd -= dt;
         if (wing.fireCd <= 0) {
           wing.fireCd = 1.35;
-          for (const spread of [-0.24, 0, 0.24]) {
-            this.spawnEnemyBullet(wing.x, wing.y + 14, Math.sin(spread) * bSpeed, Math.cos(spread) * bSpeed, 6);
-          }
+          this.spawnEnemyBullet(wing.x, wing.y + 14, -0.2377 * bSpeed, 0.9713 * bSpeed, 6);
+          this.spawnEnemyBullet(wing.x, wing.y + 14, 0, bSpeed, 6);
+          this.spawnEnemyBullet(wing.x, wing.y + 14, 0.2377 * bSpeed, 0.9713 * bSpeed, 6);
         }
       }
 
@@ -1809,8 +1825,8 @@ export class StarXEngine {
         } else if (b.beamActiveTimer > 0) {
           b.beamActiveTimer -= dt;
           // Check twin laser collision against player core!
-          for (const ox of b.beamXOffsets) {
-            const lx = b.x + ox;
+          for (let i = 0; i < b.beamXOffsets.length; i++) {
+            const lx = b.x + b.beamXOffsets[i];
             if (Math.abs(this.playerX - lx) < 11 + PLAYER_CORE_HITBOX_RADIUS && this.playerY > b.y) {
               this.hitPlayer();
             }
@@ -1830,16 +1846,27 @@ export class StarXEngine {
       }
     } else if (b.id === 'twins') {
       // Stage 2: Castor & Pollux (Twin Sea-Skimming Interceptors)
-      const aliveTwins = b.parts.filter((p) => p.alive);
-      if (aliveTwins.length === 0) {
+      let aliveTwinCount = 0;
+      let firstAliveTwin: BossPart | null = null;
+      let secondAliveTwin: BossPart | null = null;
+      for (let i = 0; i < b.parts.length; i++) {
+        const p = b.parts[i];
+        if (p.alive) {
+          aliveTwinCount++;
+          if (!firstAliveTwin) firstAliveTwin = p;
+          else if (!secondAliveTwin) secondAliveTwin = p;
+        }
+      }
+      if (aliveTwinCount === 0 || !firstAliveTwin) {
         this.triggerBossDefeat(b);
         return;
       }
-      b.phase = aliveTwins.length === 1 ? 2 : 1;
+      b.phase = aliveTwinCount === 1 ? 2 : 1;
       const speedMult = b.phase === 2 ? 1.55 : 1.0;
 
-      b.parts.forEach((twin, idx) => {
-        if (!twin.alive) return;
+      for (let idx = 0; idx < b.parts.length; idx++) {
+        const twin = b.parts[idx];
+        if (!twin.alive) continue;
         const phaseOff = idx === 0 ? 0 : Math.PI;
         twin.x = PLAYFIELD_WIDTH * 0.5 + Math.sin(b.age * 1.12 * speedMult + phaseOff) * 154;
         twin.y = 148 + Math.sin(b.age * 2.24 * speedMult + phaseOff) * 42;
@@ -1859,17 +1886,23 @@ export class StarXEngine {
             );
           }
         }
-      });
+      }
 
       // Phase 1: Crackling Electric Plasma Tether between Castor & Pollux
-      if (aliveTwins.length === 2) {
+      if (aliveTwinCount === 2 && secondAliveTwin) {
         b.stateTimer += dt;
         const cycle = b.stateTimer % 4.2;
         b.tetherWarn = cycle > 1.2 && cycle <= 2.0 ? (cycle - 1.2) / 0.8 : 0;
         b.tetherActive = cycle > 2.0 && cycle <= 3.6;
         if (b.tetherActive) {
-          const [t1, t2] = aliveTwins;
-          const distSq = pointToSegmentDistSq(this.playerX, this.playerY, t1.x, t1.y, t2.x, t2.y);
+          const distSq = pointToSegmentDistSq(
+            this.playerX,
+            this.playerY,
+            firstAliveTwin.x,
+            firstAliveTwin.y,
+            secondAliveTwin.x,
+            secondAliveTwin.y
+          );
           if (distSq < (8 + PLAYER_CORE_HITBOX_RADIUS) ** 2) {
             this.hitPlayer();
           }
@@ -1879,11 +1912,18 @@ export class StarXEngine {
         b.tetherWarn = 0;
       }
 
-      // Sync overall HP bar from the twins
-      b.hp = b.parts.reduce((sum, p) => sum + (p.alive ? p.hp : 0), 0);
-      b.maxHp = b.parts.reduce((sum, p) => sum + p.maxHp, 0);
-      b.x = aliveTwins[0].x;
-      b.y = aliveTwins[0].y;
+      // Sync overall HP bar from the twins (zero allocation)
+      let twinHp = 0;
+      let twinMaxHp = 0;
+      for (let i = 0; i < b.parts.length; i++) {
+        const p = b.parts[i];
+        twinMaxHp += p.maxHp;
+        if (p.alive) twinHp += p.hp;
+      }
+      b.hp = twinHp;
+      b.maxHp = twinMaxHp;
+      b.x = firstAliveTwin.x;
+      b.y = firstAliveTwin.y;
     } else if (b.id === 'driller') {
       // Stage 3: Core-Driller (Armored Space Leviathan)
       b.phase = b.hp <= b.maxHp * 0.48 ? 2 : 1;
@@ -1947,15 +1987,16 @@ export class StarXEngine {
       // Stage 4: Aegis-9 (The Prism Fortress with ricochet orbs!)
       b.x = PLAYFIELD_WIDTH * 0.5 + Math.sin(b.age * 0.7) * 82;
       b.y = 148 + Math.sin(b.age * 1.4) * 18;
-      const alivePrisms = b.parts.filter((p) => p.alive);
-      b.phase = alivePrisms.length === 0 || b.hp <= b.maxHp * 0.55 ? 2 : 1;
-
-      b.parts.forEach((prism, idx) => {
-        if (!prism.alive) return;
+      let alivePrismCount = 0;
+      for (let idx = 0; idx < b.parts.length; idx++) {
+        const prism = b.parts[idx];
+        if (!prism.alive) continue;
+        alivePrismCount++;
         prism.angle = b.age * 1.3 + (idx * Math.PI) / 2;
         prism.x = b.x + Math.cos(prism.angle) * 98;
         prism.y = b.y + Math.sin(prism.angle) * 98;
-      });
+      }
+      b.phase = alivePrismCount === 0 || b.hp <= b.maxHp * 0.55 ? 2 : 1;
 
       b.fireCd -= dt;
       if (b.fireCd <= 0) {
@@ -1969,7 +2010,15 @@ export class StarXEngine {
         } else {
           // Phase 2: Ricochet Matrix (orbs bounce once off left/right screen walls!)
           b.fireCd = 1.15;
-          for (const ang of [Math.PI * 0.25, Math.PI * 0.4, Math.PI * 0.6, Math.PI * 0.75]) {
+          for (let i = 0; i < 4; i++) {
+            const ang =
+              i === 0
+                ? Math.PI * 0.25
+                : i === 1
+                  ? Math.PI * 0.4
+                  : i === 2
+                    ? Math.PI * 0.6
+                    : Math.PI * 0.75;
             this.enemyBullets.push({
               x: b.x,
               y: b.y + 18,
@@ -1992,14 +2041,17 @@ export class StarXEngine {
       else b.phase = 1;
 
       // Orbiting neon-lime shield drones around the colossal Queen carrier
-      const aliveDrones = b.parts.filter((p) => p.alive);
-      b.parts.forEach((drone, idx) => {
-        if (!drone.alive) return;
-        const ang = b.age * (b.phase === 3 ? 1.85 : 1.05) + (idx / b.parts.length) * Math.PI * 2;
+      let aliveDroneCount = 0;
+      const droneSpeed = b.phase === 3 ? 1.85 : 1.05;
+      for (let idx = 0; idx < b.parts.length; idx++) {
+        const drone = b.parts[idx];
+        if (!drone.alive) continue;
+        aliveDroneCount++;
+        const ang = b.age * droneSpeed + (idx / b.parts.length) * Math.PI * 2;
         drone.angle = ang;
         drone.x = b.x + Math.cos(ang) * 118;
         drone.y = b.y + Math.sin(ang) * 92;
-      });
+      }
 
       b.fireCd -= dt;
       if (b.fireCd <= 0) {
@@ -2049,7 +2101,7 @@ export class StarXEngine {
             const ang = gapOffset + (i / ringCount) * Math.PI * 2;
             this.spawnEnemyBullet(b.x, b.y, Math.cos(ang) * bSpeed * 0.88, Math.sin(ang) * bSpeed * 0.88, 6);
           }
-          if (aliveDrones.length === 0) {
+          if (aliveDroneCount === 0) {
             this.spawnAimedBullet(b.x - 24, b.y + 20, bSpeed * 1.05, 6);
             this.spawnAimedBullet(b.x + 24, b.y + 20, bSpeed * 1.05, 6);
           }
@@ -3194,13 +3246,23 @@ export class StarXEngine {
       const ex = e.x | 0;
       const ey = e.y | 0;
       ctx.fillStyle = 'rgba(224, 242, 254, 0.55)';
-      ctx.fillRect(ex - 10, ey - 36, 4, 18);
-      ctx.fillRect(ex + 6, ey - 36, 4, 18);
+      ctx.fillRect(ex - 10, ey - 38, 4, 18);
+      ctx.fillRect(ex + 6, ey - 38, 4, 18);
       ctx.fillStyle = 'rgba(186, 230, 253, 0.35)';
-      ctx.fillRect(ex - 16, ey - 52, 32, 16);
+      ctx.fillRect(ex - 16, ey - 54, 32, 16);
     }
 
-    const sprite = this.enemySpriteByKind[e.kind];
+    const artEnemies = getArtAssets().enemies;
+    const artEntry =
+      e.kind === 'scout' ||
+      e.kind === 'viper' ||
+      e.kind === 'gunship' ||
+      e.kind === 'escort' ||
+      e.kind === 'freighter' ||
+      e.kind === 'navalShip'
+        ? artEnemies[e.kind]
+        : null;
+    const sprite = artEntry?.sprite ?? this.enemySpriteByKind[e.kind];
 
     if (e.kind === 'asteroidLarge' || e.kind === 'asteroidSmall') {
       ctx.save();
@@ -3220,16 +3282,30 @@ export class StarXEngine {
       }
     }
 
-    // 1-frame white emissive hit flash (pre-baked sprite blit!)
+    // 1-frame white emissive hit flash (exact white silhouette for extracted sprites!)
     if (e.hitFlash > 0) {
-      const fd = (e.radius * 1.8) | 0;
-      ctx.drawImage(
-        this.atlas.hitFlashCircle,
-        (e.x - (fd >> 1)) | 0,
-        (e.y - (fd >> 1)) | 0,
-        fd,
-        fd
-      );
+      const flashSprite = artEntry?.hitFlash;
+      if (flashSprite) {
+        const prevAlpha = ctx.globalAlpha;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = dying ? prevAlpha * 0.48 : 0.48;
+        ctx.drawImage(
+          flashSprite,
+          (e.x - (flashSprite.width >> 1)) | 0,
+          (e.y - (flashSprite.height >> 1)) | 0
+        );
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = prevAlpha;
+      } else {
+        const fd = (e.radius * 1.8) | 0;
+        ctx.drawImage(
+          this.atlas.hitFlashCircle,
+          (e.x - (fd >> 1)) | 0,
+          (e.y - (fd >> 1)) | 0,
+          fd,
+          fd
+        );
+      }
     }
 
     // Mini HP bar for armored mid-tier enemies
@@ -3287,19 +3363,21 @@ export class StarXEngine {
       if (b.telegraphTimer > 0) {
         ctx.strokeStyle = Math.floor(this.time * 24) % 2 === 0 ? '#38BDF8' : '#FDE047';
         ctx.lineWidth = 2;
-        ctx.setLineDash([8, 6]);
-        for (const ox of b.beamXOffsets) {
+        ctx.setLineDash(LASER_TELEGRAPH_DASH);
+        for (let i = 0; i < b.beamXOffsets.length; i++) {
+          const ox = b.beamXOffsets[i];
           ctx.beginPath();
           ctx.moveTo(b.x + ox, laserOriginY);
           ctx.lineTo(b.x + ox, PLAYFIELD_HEIGHT);
           ctx.stroke();
         }
-        ctx.setLineDash([]);
+        ctx.setLineDash(EMPTY_DASH);
       }
 
       // Active Twin Core Lasers erupting from between the twin forward prows!
       if (b.beamActiveTimer > 0) {
-        for (const ox of b.beamXOffsets) {
+        for (let i = 0; i < b.beamXOffsets.length; i++) {
+          const ox = b.beamXOffsets[i];
           ctx.fillStyle = 'rgba(14, 165, 233, 0.42)';
           ctx.fillRect(Math.floor(b.x + ox - 12), Math.floor(laserOriginY), 24, PLAYFIELD_HEIGHT);
           ctx.fillStyle = '#22D3EE';
@@ -3351,7 +3429,8 @@ export class StarXEngine {
             const bx = wing.x;
             const by = wing.y + 8;
             const br = 24;
-            ctx.strokeStyle = `rgba(250, 204, 21, ${pulseAlpha.toFixed(2)})`;
+            ctx.globalAlpha = pulseAlpha;
+            ctx.strokeStyle = '#FACC15';
             ctx.lineWidth = 2;
             ctx.beginPath();
             // Top-left & bottom-right arcade lock corners
@@ -3368,6 +3447,7 @@ export class StarXEngine {
             ctx.lineTo(bx + br, by + br);
             ctx.lineTo(bx + br, by + br - 7);
             ctx.stroke();
+            ctx.globalAlpha = 1;
           }
         }
 
@@ -3399,17 +3479,20 @@ export class StarXEngine {
             else ctx.lineTo(hx, hy);
           }
           ctx.closePath();
-          ctx.fillStyle =
-            deflect > 0
-              ? `rgba(186, 230, 253, ${(0.22 + deflect * 0.28).toFixed(2)})`
-              : 'rgba(56, 189, 248, 0.16)';
-          ctx.fill();
-          ctx.strokeStyle =
-            deflect > 0
-              ? `rgba(240, 249, 255, ${(0.75 + deflect * 0.25).toFixed(2)})`
-              : 'rgba(56, 189, 248, 0.72)';
+          if (deflect > 0) {
+            ctx.globalAlpha = 0.22 + deflect * 0.28;
+            ctx.fillStyle = '#BAE6FD';
+            ctx.fill();
+            ctx.globalAlpha = 0.75 + deflect * 0.25;
+            ctx.strokeStyle = '#F0F9FF';
+          } else {
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+          }
           ctx.lineWidth = deflect > 0 ? 3 : 2;
           ctx.stroke();
+          ctx.globalAlpha = 1;
 
           // Inner lock ring around the sealed reactor
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.78)';
@@ -3950,10 +4033,14 @@ export class StarXEngine {
       bossHpRatio: this.boss && this.boss.maxHp > 0 ? Math.max(0, this.boss.hp / this.boss.maxHp) : 0,
       bossPhase: this.boss ? this.boss.phase : 1,
       stageBanner: this.stageBannerTimer > 0 ? `STAGE ${this.stageNumber} · ${stageCfg.name.toUpperCase()}` : '',
-      powerSurgeTimer: Math.max(0, Number(this.powerSurgeTimer.toFixed(1))),
+      powerSurgeTimer: Math.max(0, Math.round(this.powerSurgeTimer * 10) / 10),
       lastClearBonus: this.lastClearBonus,
     };
 
+    if (!force && !hasHudSnapshotChanged(this.lastHudSnapshot, snapshot)) {
+      return;
+    }
+    this.lastHudSnapshot = snapshot;
     this.callbacks.onHudUpdate(snapshot);
   }
 }
