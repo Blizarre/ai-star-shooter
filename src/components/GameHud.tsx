@@ -187,7 +187,7 @@ function WeaponDock({
               onSelectWeapon(w.id);
             }}
             className={`flex flex-col items-center justify-center border transition-colors ${
-              compact ? 'py-1 px-0.5' : 'px-2 py-1 min-w-[64px]'
+              compact ? 'py-1.5 px-1 gap-0.5' : 'px-2 py-1 min-w-[64px]'
             } ${
               active
                 ? 'bg-[#16254A] border-cyan-300 text-white'
@@ -196,13 +196,13 @@ function WeaponDock({
                   : 'bg-[#070B18] border-slate-800/80 text-slate-600 opacity-50 cursor-not-allowed'
             }`}
           >
-            <div className={`flex items-center ${compact ? 'gap-0.5' : 'gap-1'}`}>
-              <span className={`font-pixel ${compact ? 'text-[7px]' : 'text-[8px]'} text-slate-400`}>
+            <div className="flex items-center gap-1">
+              <span className="font-pixel text-[8px] text-slate-400">
                 {w.keyNum}
               </span>
-              <WeaponGlyph weapon={w.id} className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+              <WeaponGlyph weapon={w.id} className="w-4 h-4" />
             </div>
-            <span className={`font-pixel ${compact ? 'text-[7px]' : 'text-[8px]'} mt-0.5 whitespace-nowrap`}>
+            <span className="font-pixel text-[8px] mt-0.5 whitespace-nowrap">
               {unlocked ? `LV${lv}` : 'LOCK'}
             </span>
           </button>
@@ -233,7 +233,7 @@ function EmpButton({
         onTriggerEmp();
       }}
       className={`flex items-center justify-center border-2 transition-colors shrink-0 ${
-        compact ? 'flex-col gap-0.5 px-2 py-1' : 'gap-1.5 px-2.5 py-2'
+        compact ? 'flex-col gap-1 px-3 py-1.5 min-w-[78px]' : 'gap-1.5 px-2.5 py-2'
       } ${
         ready
           ? 'bg-[#0A1836]/92 border-cyan-400 text-cyan-100 hover:bg-[#102652] active:bg-[#102652] cursor-pointer'
@@ -242,10 +242,10 @@ function EmpButton({
     >
       <div className="flex items-center gap-0.5">
         {Array.from({ length: Math.min(5, Math.max(3, empBombs)) }).map((_, i) => (
-          <EmpBombIcon key={`emp-${i}`} filled={i < empBombs} className={compact ? 'w-3 h-3' : 'w-4 h-4'} />
+          <EmpBombIcon key={`emp-${i}`} filled={i < empBombs} className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
         ))}
       </div>
-      <span className={`font-pixel ${compact ? 'text-[7px]' : 'text-[9px]'} whitespace-nowrap`}>
+      <span className={`font-pixel ${compact ? 'text-[8px]' : 'text-[9px]'} whitespace-nowrap`}>
         {compact ? 'EMP' : 'EMP [X]'}
       </span>
     </button>
@@ -541,17 +541,17 @@ export function MobileHudFooter({ hud, onSelectWeapon, onTriggerEmp }: MobileHud
   return (
     <footer
       data-testid="mobile-hud-footer"
-      className="relative z-10 shrink-0 w-full bg-[#050814] border-t border-slate-800/80 px-1.5 pt-1 safe-bottom select-none"
+      className="mobile-hud-footer relative z-10 w-full bg-[#050814] border-t border-slate-800/80 px-2 pt-2 safe-bottom select-none flex flex-col gap-2"
     >
-      <div className="flex items-center gap-2 mb-1 px-0.5">
+      <div className="flex items-center gap-2 px-0.5">
         <span
-          className={`font-pixel text-[7px] whitespace-nowrap shrink-0 ${
+          className={`font-pixel text-[8px] whitespace-nowrap shrink-0 ${
             hud.overdriveActive ? 'text-amber-300' : 'text-cyan-300'
           }`}
         >
           {hud.overdriveActive ? 'OVERDRIVE 2X' : 'OVERDRIVE'}
         </span>
-        <div className="flex-1 h-2 bg-[#060917] border border-slate-700 overflow-hidden">
+        <div className="flex-1 h-2.5 bg-[#060917] border border-slate-700 overflow-hidden">
           <div
             className={`h-full ${hud.overdriveActive ? 'bg-amber-400' : 'bg-cyan-400'}`}
             style={{ width: `${Math.max(0, Math.min(100, hud.overdrive))}%` }}
@@ -559,7 +559,7 @@ export function MobileHudFooter({ hud, onSelectWeapon, onTriggerEmp }: MobileHud
         </div>
       </div>
 
-      <div className="flex items-stretch gap-1.5 w-full">
+      <div className="flex-1 flex items-stretch gap-1.5 w-full min-h-[54px] max-h-[82px]">
         <WeaponDock hud={hud} compact onSelectWeapon={onSelectWeapon} />
         <EmpButton empBombs={hud.empBombs} compact onTriggerEmp={onTriggerEmp} />
       </div>
