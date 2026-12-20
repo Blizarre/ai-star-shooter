@@ -108,40 +108,44 @@ export const TILE_FEATHER_PX = 84;
 export const JUNGLE_TILE_HEIGHT = 480;
 export const BIOME_TILE_HEIGHT = PLAYFIELD_HEIGHT; // 640
 
+const BASE_URL = (import.meta.env?.BASE_URL ?? '/').replace(/\/+$/, '');
+const assetUrl = (relativePath: string): string =>
+  `${BASE_URL}/${relativePath.replace(/^\/+/, '')}`;
+
 const ASSET_URLS = {
   jungle: [
-    '/src/assets/images/jungle_ziggurat_concept_1797592962918.jpg',
-    '/src/assets/images/jungle_aqueduct_concept_1797592962811.jpg',
-    '/src/assets/images/jungle_observatory_concept_1797592963811.jpg',
-    '/src/assets/images/jungle_outpost_concept_1797592964302.jpg',
+    assetUrl('src/assets/images/jungle_ziggurat_concept_1797592962918.jpg'),
+    assetUrl('src/assets/images/jungle_aqueduct_concept_1797592962811.jpg'),
+    assetUrl('src/assets/images/jungle_observatory_concept_1797592963811.jpg'),
+    assetUrl('src/assets/images/jungle_outpost_concept_1797592964302.jpg'),
   ],
-  jungleFiller: '/src/assets/images/stage1_jungle_filler_1797594694887.jpg',
+  jungleFiller: assetUrl('src/assets/images/stage1_jungle_filler_1797594694887.jpg'),
   sea: [
-    '/src/assets/images/stage2_sea_city_tile_1797594290445.jpg',
-    '/src/assets/images/stage2_archipelago_tile_1797594291771.jpg',
+    assetUrl('src/assets/images/stage2_sea_city_tile_1797594290445.jpg'),
+    assetUrl('src/assets/images/stage2_archipelago_tile_1797594291771.jpg'),
   ],
-  seaFiller: '/src/assets/images/stage2_sea_filler_1797594695207.jpg',
-  asteroid: '/src/assets/images/stage3_asteroid_tile_1797594292443.jpg',
-  asteroidFiller: '/src/assets/images/stage3_asteroid_filler_1797594695421.jpg',
-  nebula: '/src/assets/images/stage4_nebula_tile_1797594294245.jpg',
-  nebulaFiller: '/src/assets/images/stage4_nebula_filler_1797594698261.jpg',
-  armada: '/src/assets/images/stage5_armada_tile_1797594296266.jpg',
-  armadaFiller: '/src/assets/images/stage5_armada_filler_1797594698815.jpg',
-  heroShip: '/src/assets/images/starx7_ship_sprite_1797594296656.jpg',
-  bastionBoss: '/src/assets/images/boss1_ironclad_bastion_1797610557151.jpg',
-  castorBoss: '/src/assets/images/boss2_castor_interceptor_1797610563561.jpg',
-  polluxBoss: '/src/assets/images/boss2_pollux_interceptor_1797610563953.jpg',
-  drillerHead: '/src/assets/images/boss3_driller_head_1797680599517.jpg',
-  drillerSegment: '/src/assets/images/boss3_driller_segment_1797680601381.jpg',
-  aegisCore: '/src/assets/images/boss4_aegis9_core_1797680602597.jpg',
-  aegisPrism: '/src/assets/images/boss4_aegis9_prism_1797680604408.jpg',
-  vesperaQueen: '/src/assets/images/boss5_vespera_queen_1797680608610.jpg',
-  enemyScout: '/src/assets/images/enemy_scout_fighter_1797695566313.jpg',
-  enemyViper: '/src/assets/images/enemy_viper_interceptor_1797695568662.jpg',
-  enemyGunship: '/src/assets/images/enemy_heavy_gunship_1797695569934.jpg',
-  enemyEscort: '/src/assets/images/enemy_escort_cruiser_1797695570012.jpg',
-  enemyFreighter: '/src/assets/images/enemy_scrap_freighter_1797695571396.jpg',
-  enemyNaval: '/src/assets/images/enemy_naval_destroyer_1797695572604.jpg',
+  seaFiller: assetUrl('src/assets/images/stage2_sea_filler_1797594695207.jpg'),
+  asteroid: assetUrl('src/assets/images/stage3_asteroid_tile_1797594292443.jpg'),
+  asteroidFiller: assetUrl('src/assets/images/stage3_asteroid_filler_1797594695421.jpg'),
+  nebula: assetUrl('src/assets/images/stage4_nebula_tile_1797594294245.jpg'),
+  nebulaFiller: assetUrl('src/assets/images/stage4_nebula_filler_1797594698261.jpg'),
+  armada: assetUrl('src/assets/images/stage5_armada_tile_1797594296266.jpg'),
+  armadaFiller: assetUrl('src/assets/images/stage5_armada_filler_1797594698815.jpg'),
+  heroShip: assetUrl('src/assets/images/starx7_ship_sprite_1797594296656.jpg'),
+  bastionBoss: assetUrl('src/assets/images/boss1_ironclad_bastion_1797610557151.jpg'),
+  castorBoss: assetUrl('src/assets/images/boss2_castor_interceptor_1797610563561.jpg'),
+  polluxBoss: assetUrl('src/assets/images/boss2_pollux_interceptor_1797610563953.jpg'),
+  drillerHead: assetUrl('src/assets/images/boss3_driller_head_1797680599517.jpg'),
+  drillerSegment: assetUrl('src/assets/images/boss3_driller_segment_1797680601381.jpg'),
+  aegisCore: assetUrl('src/assets/images/boss4_aegis9_core_1797680602597.jpg'),
+  aegisPrism: assetUrl('src/assets/images/boss4_aegis9_prism_1797680604408.jpg'),
+  vesperaQueen: assetUrl('src/assets/images/boss5_vespera_queen_1797680608610.jpg'),
+  enemyScout: assetUrl('src/assets/images/enemy_scout_fighter_1797695566313.jpg'),
+  enemyViper: assetUrl('src/assets/images/enemy_viper_interceptor_1797695568662.jpg'),
+  enemyGunship: assetUrl('src/assets/images/enemy_heavy_gunship_1797695569934.jpg'),
+  enemyEscort: assetUrl('src/assets/images/enemy_escort_cruiser_1797695570012.jpg'),
+  enemyFreighter: assetUrl('src/assets/images/enemy_scrap_freighter_1797695571396.jpg'),
+  enemyNaval: assetUrl('src/assets/images/enemy_naval_destroyer_1797695572604.jpg'),
 } as const;
 
 const TOTAL_ART_ASSET_COUNT =

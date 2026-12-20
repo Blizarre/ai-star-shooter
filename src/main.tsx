@@ -6,7 +6,7 @@ if (import.meta.env.DEV) {
   if (!document.querySelector('link[rel="manifest"]')) {
     const link = document.createElement('link');
     link.rel = 'manifest';
-    link.href = '/manifest.webmanifest';
+    link.href = `${import.meta.env.BASE_URL}manifest.webmanifest`;
     document.head.appendChild(link);
   }
   if ('serviceWorker' in navigator) {
