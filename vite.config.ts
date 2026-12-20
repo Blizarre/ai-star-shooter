@@ -6,13 +6,19 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 function normalizeBasePath(value?: string): string {
-  if (!value || value === '/') return '/';
+  if (!value || value === '.' || value === './') return './';
+  if (value === '/') return '/';
   const trimmed = value.replace(/^\/+|\/+$/g, '');
-  return trimmed ? `/${trimmed}/` : '/';
+  return trimmed ? `/${trimmed}/` : './';
 }
 
-export default defineConfig(() => {
-  const base = normalizeBasePath(process.env.VITE_BASE_PATH);
+export default defineConfig(({command}) => {
+  const base =
+    command === 'serve'
+      ? '/'
+      : process.env.VITE_BASE_PATH
+        ? normalizeBasePath(process.env.VITE_BASE_PATH)
+        : './';
 
   return {
     base,
