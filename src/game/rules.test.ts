@@ -440,7 +440,6 @@ test('hasHudSnapshotChanged skips redundant updates when HUD state is unchanged'
     wingmen: 0,
     shieldTier: 1,
     magnetTier: 1,
-    autoFire: true,
     muted: false,
     musicMuted: false,
     gamepadConnected: false,

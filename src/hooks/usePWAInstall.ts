@@ -25,13 +25,10 @@ export function detectIsStandalone(): boolean {
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState<boolean>(() => detectIsStandalone());
-  const [isIOS, setIsIOS] = useState<boolean>(() => detectIsIOS());
+  const [isInstalled, setIsInstalled] = useState<boolean>(detectIsStandalone);
+  const [isIOS] = useState<boolean>(detectIsIOS);
 
   useEffect(() => {
-    setIsInstalled(detectIsStandalone());
-    setIsIOS(detectIsIOS());
-
     const mql = window.matchMedia('(display-mode: standalone)');
     const onDisplayModeChange = () => setIsInstalled(detectIsStandalone());
 

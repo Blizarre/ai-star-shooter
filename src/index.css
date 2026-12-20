@@ -26,11 +26,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.font-ui {
-  font-family: var(--font-ui);
-  font-variant-numeric: tabular-nums;
-}
-
 .pixelated {
   image-rendering: pixelated;
   image-rendering: crisp-edges;

@@ -570,7 +570,6 @@ export function hasHudSnapshotChanged(
     prev.wingmen !== next.wingmen ||
     prev.shieldTier !== next.shieldTier ||
     prev.magnetTier !== next.magnetTier ||
-    prev.autoFire !== next.autoFire ||
     prev.muted !== next.muted ||
     prev.musicMuted !== next.musicMuted ||
     prev.gamepadConnected !== next.gamepadConnected ||

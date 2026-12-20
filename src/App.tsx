@@ -101,7 +101,6 @@ function makeDefaultHud(highScore: number): HudSnapshot {
     wingmen: 0,
     shieldTier: 1,
     magnetTier: 1,
-    autoFire: true,
     muted: false,
     musicMuted: false,
     gamepadConnected: false,
@@ -297,9 +296,7 @@ export default function App() {
   const [highScores, setHighScores] = useState<HighScoreEntry[]>(() => loadHighScores());
   const [loadProgress, setLoadProgress] = useState<ArtLoadProgress>(() => getArtLoadProgress());
   const [assetsReady, setAssetsReady] = useState<boolean>(() => isArtAssetsReady());
-  const [hud, setHud] = useState<HudSnapshot>(() =>
-    makeDefaultHud(loadHighScores()[0]?.score ?? 0)
-  );
+  const [hud, setHud] = useState<HudSnapshot>(() => makeDefaultHud(highScores[0]?.score ?? 0));
   const [upgrades, setUpgrades] = useState<UpgradeState>(() => createInitialUpgrades('arcade'));
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
   const [showHighScores, setShowHighScores] = useState(false);
@@ -543,65 +540,39 @@ export default function App() {
     };
   }, [assetsReady]);
 
-  const handleSelectDifficulty = useCallback((d: Difficulty) => {
-    engineRef.current?.setDifficulty(d);
-  }, []);
-
-  const handleStart = useCallback(() => {
+  const handleStart = () => {
     setShowHighScores(false);
     setRunSummary(null);
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
     engineRef.current?.startNewRun();
-  }, []);
+  };
 
-  const handleSelectWeapon = useCallback((w: WeaponId) => {
-    engineRef.current?.selectWeapon(w);
-  }, []);
-
-  const handleTriggerEmp = useCallback(() => {
-    engineRef.current?.triggerEmp();
-  }, []);
-
-  const handleInsertCoin = useCallback(() => {
-    engineRef.current?.insertCoin();
-  }, []);
-
-  const handleDeclineContinue = useCallback(() => {
-    engineRef.current?.declineContinue();
-  }, []);
-
-  const handleToggleMute = useCallback(() => {
-    engineRef.current?.toggleMute();
-  }, []);
-
-  const handleToggleMusicMute = useCallback(() => {
-    engineRef.current?.toggleMusicMute();
-  }, []);
-
-  const handleTogglePause = useCallback(() => {
-    engineRef.current?.togglePause();
-  }, []);
-
-  const handleRestart = useCallback(() => {
+  const handleRestart = () => {
     setRunSummary(null);
     engineRef.current?.startNewRun();
-  }, []);
+  };
 
-  const handleGoTitle = useCallback(() => {
+  const handleGoTitle = () => {
     setRunSummary(null);
     engineRef.current?.goToTitle();
-  }, []);
+  };
 
-  const handleBuyShopItem = useCallback((item: ShopItemId) => {
-    engineRef.current?.buyShopItem(item);
-  }, []);
-
-  const handleLaunchNextStage = useCallback(() => {
+  const handleLaunchNextStage = () => {
     setRunSummary(null);
     engineRef.current?.launchNextStage();
-  }, []);
+  };
+
+  const handleSelectDifficulty = (d: Difficulty) => engineRef.current?.setDifficulty(d);
+  const handleSelectWeapon = (w: WeaponId) => engineRef.current?.selectWeapon(w);
+  const handleTriggerEmp = () => engineRef.current?.triggerEmp();
+  const handleInsertCoin = () => engineRef.current?.insertCoin();
+  const handleDeclineContinue = () => engineRef.current?.declineContinue();
+  const handleToggleMute = () => engineRef.current?.toggleMute();
+  const handleToggleMusicMute = () => engineRef.current?.toggleMusicMute();
+  const handleTogglePause = () => engineRef.current?.togglePause();
+  const handleBuyShopItem = (item: ShopItemId) => engineRef.current?.buyShopItem(item);
 
   const handleSaveInitials = useCallback(
     (initials: string) => {
@@ -673,52 +644,26 @@ export default function App() {
           className="hidden lg:flex fixed right-5 top-1/2 -translate-y-1/2 flex-col gap-3 w-48 pointer-events-none select-none opacity-85"
           aria-hidden="true"
         >
-        <div className="border-2 border-slate-800 bg-[#080E22]/90 p-3 space-y-2 text-xs">
-          <div className="font-pixel text-[9px] text-amber-300">
-            {hud.gamepadConnected ? 'JOYPAD CONTROLS' : 'FLIGHT CONTROLS'}
-          </div>
-          <div className="flex justify-between text-slate-300">
-            <span>Move</span>
-            <span className="font-pixel text-[9px] text-white">
-              {hud.gamepadConnected ? 'STICK / D-PAD' : 'WASD / ARROWS'}
-            </span>
-          </div>
-          <div className="flex justify-between text-slate-300">
-            <span>Focus Core</span>
-            <span className="font-pixel text-[9px] text-cyan-300">
-              {hud.gamepadConnected ? 'LT / X' : 'SHIFT'}
-            </span>
-          </div>
-          <div className="flex justify-between text-slate-300">
-            <span>Weapons</span>
-            <span className="font-pixel text-[9px] text-amber-300">
-              {hud.gamepadConnected ? 'LB · RB' : '1–4 / Q E'}
-            </span>
-          </div>
-          <div className="flex justify-between text-slate-300">
-            <span>EMP Nova</span>
-            <span className="font-pixel text-[9px] text-cyan-300">
-              {hud.gamepadConnected ? 'B / Y' : 'X / R-CLICK'}
-            </span>
-          </div>
-          <div className="flex justify-between text-slate-300">
-            <span>Insert Coin</span>
-            <span className="font-pixel text-[9px] text-amber-300">
-              {hud.gamepadConnected ? 'SELECT' : 'C / 5'}
-            </span>
-          </div>
-          <div className="flex justify-between text-slate-300">
-            <span>Pause</span>
-            <span className="font-pixel text-[9px] text-white">
-              {hud.gamepadConnected ? 'START' : 'P / ESC'}
-            </span>
-          </div>
-          {!hud.gamepadConnected && (
-            <div className="flex justify-between text-slate-300">
-              <span>Fullscreen</span>
-              <span className="font-pixel text-[9px] text-cyan-300">F</span>
+          <div className="border-2 border-slate-800 bg-[#080E22]/90 p-3 space-y-2 text-xs">
+            <div className="font-pixel text-[9px] text-amber-300">
+              {hud.gamepadConnected ? 'JOYPAD CONTROLS' : 'FLIGHT CONTROLS'}
             </div>
-          )}
+            {(
+              [
+                ['Move', hud.gamepadConnected ? 'STICK / D-PAD' : 'WASD / ARROWS', 'text-white'],
+                ['Focus Core', hud.gamepadConnected ? 'LT / X' : 'SHIFT', 'text-cyan-300'],
+                ['Weapons', hud.gamepadConnected ? 'LB · RB' : '1–4 / Q E', 'text-amber-300'],
+                ['EMP Nova', hud.gamepadConnected ? 'B / Y' : 'X / R-CLICK', 'text-cyan-300'],
+                ['Insert Coin', hud.gamepadConnected ? 'SELECT' : 'C / 5', 'text-amber-300'],
+                ['Pause', hud.gamepadConnected ? 'START' : 'P / ESC', 'text-white'],
+                ...(!hud.gamepadConnected ? [['Fullscreen', 'F', 'text-cyan-300']] : []),
+              ] as Array<[string, string, string]>
+            ).map(([label, binding, colorCls]) => (
+              <div key={label} className="flex justify-between text-slate-300">
+                <span>{label}</span>
+                <span className={`font-pixel text-[9px] ${colorCls}`}>{binding}</span>
+              </div>
+            ))}
           </div>
         </div>
       )}

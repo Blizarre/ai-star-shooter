@@ -11,8 +11,6 @@ export interface SpriteAtlas {
   mineLayer: HTMLCanvasElement;
   asteroidLarge: HTMLCanvasElement;
   asteroidSmall: HTMLCanvasElement;
-  scrapSmall: HTMLCanvasElement;
-  scrapLarge: HTMLCanvasElement;
   scrapSmallFrames: HTMLCanvasElement[];
   scrapLargeFrames: HTMLCanvasElement[];
   pickupPower: HTMLCanvasElement;
@@ -926,8 +924,6 @@ export function getSpriteAtlas(): SpriteAtlas {
     mineLayer: buildMineLayer(),
     asteroidLarge: buildAsteroid(56, 'large'),
     asteroidSmall: buildAsteroid(32, 'small'),
-    scrapSmall,
-    scrapLarge,
     scrapSmallFrames: buildRotatedFrames(scrapSmall, 8),
     scrapLargeFrames: buildRotatedFrames(scrapLarge, 8),
     pickupPower: buildPickupToken('#FACC15', 'P'),

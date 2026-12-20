@@ -5,7 +5,7 @@
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH } from './constants';
 import type { WeaponId } from './types';
 
-export interface PlayerShipFrames {
+interface PlayerShipFrames {
   center: HTMLCanvasElement;
   left: HTMLCanvasElement;
   right: HTMLCanvasElement;
@@ -21,7 +21,7 @@ export interface FeatheredTile {
   featherHeight: number;
 }
 
-export interface BastionArtSet {
+interface BastionArtSet {
   hull: HTMLCanvasElement;
   hullHitFlash: HTMLCanvasElement;
   leftWing: HTMLCanvasElement;
@@ -34,33 +34,33 @@ export interface BastionArtSet {
   height: number;
 }
 
-export interface TwinArtSet {
+interface TwinArtSet {
   castor: HTMLCanvasElement | null;
   castorHitFlash: HTMLCanvasElement | null;
   pollux: HTMLCanvasElement | null;
   polluxHitFlash: HTMLCanvasElement | null;
 }
 
-export interface DrillerArtSet {
+interface DrillerArtSet {
   head: HTMLCanvasElement | null;
   headHitFlash: HTMLCanvasElement | null;
   segment: HTMLCanvasElement | null;
   segmentHitFlash: HTMLCanvasElement | null;
 }
 
-export interface Aegis9ArtSet {
+interface Aegis9ArtSet {
   core: HTMLCanvasElement | null;
   coreHitFlash: HTMLCanvasElement | null;
   prism: HTMLCanvasElement | null;
   prismHitFlash: HTMLCanvasElement | null;
 }
 
-export interface VesperaArtSet {
+interface VesperaArtSet {
   queen: HTMLCanvasElement | null;
   queenHitFlash: HTMLCanvasElement | null;
 }
 
-export type EnemyArtKey =
+type EnemyArtKey =
   | 'scout'
   | 'viper'
   | 'gunship'
@@ -68,12 +68,12 @@ export type EnemyArtKey =
   | 'freighter'
   | 'navalShip';
 
-export interface EnemyArtEntry {
+interface EnemyArtEntry {
   sprite: HTMLCanvasElement | null;
   hitFlash: HTMLCanvasElement | null;
 }
 
-export interface LoadedArtAssets {
+interface LoadedArtAssets {
   jungleTiles: Array<FeatheredTile | null>;
   jungleFiller: FeatheredTile | null;
   seaTiles: Array<FeatheredTile | null>;
@@ -144,7 +144,7 @@ const ASSET_URLS = {
   enemyNaval: '/src/assets/images/enemy_naval_destroyer_1797695572604.jpg',
 } as const;
 
-export const TOTAL_ART_ASSET_COUNT =
+const TOTAL_ART_ASSET_COUNT =
   ASSET_URLS.jungle.length + ASSET_URLS.sea.length + 23; // 29 total assets
 
 type ChromaKeyMode = 'hero' | 'magenta' | 'green';
@@ -184,230 +184,8 @@ function emitProgress(next: ArtLoadProgress): void {
 // PARALLEL WEB WORKER POOL FOR FAST CHROMA-KEY PIXEL EXTRACTION AT BOOT
 // =========================================================================
 
-const CHROMA_WORKER_SOURCE = `
-self.onmessage = function(e) {
-  var msg = e.data;
-  var id = msg.id;
-  var workSize = msg.workSize;
-  var mode = msg.mode;
-  var data = new Uint8ClampedArray(msg.buffer);
-  var totalPixels = workSize * workSize;
-  var visited = new Uint8Array(totalPixels);
-  var queue = new Int32Array(totalPixels);
-  var qHead = 0;
-  var qTail = 0;
-
-  function isKey(r, g, b) {
-    if (mode === 'hero') {
-      if (r - g > 38 && b - g > 38) return true;
-      if (r > 145 && b > 145 && g < 115) return true;
-      return false;
-    }
-    if (mode === 'green') {
-      if (g - r > 42 && g - b > 42) return true;
-      if (g > 155 && r < 115 && b < 115) return true;
-      return false;
-    }
-    var rbDiff = r > b ? r - b : b - r;
-    if (rbDiff > 62) return false;
-    if (r - g > 42 && b - g > 42) return true;
-    if (r > 165 && b > 165 && g < 110) return true;
-    return false;
-  }
-
-  function tryEnqueue(x, y) {
-    var idx = y * workSize + x;
-    if (visited[idx]) return;
-    var o = idx * 4;
-    if (isKey(data[o], data[o + 1], data[o + 2])) {
-      visited[idx] = 1;
-      queue[qTail++] = idx;
-    }
-  }
-
-  for (var x = 0; x < workSize; x++) {
-    tryEnqueue(x, 0);
-    tryEnqueue(x, workSize - 1);
-  }
-  for (var y = 1; y < workSize - 1; y++) {
-    tryEnqueue(0, y);
-    tryEnqueue(workSize - 1, y);
-  }
-
-  while (qHead < qTail) {
-    var idx = queue[qHead++];
-    data[idx * 4 + 3] = 0;
-    var px = idx % workSize;
-    var py = (idx - px) / workSize;
-    if (px > 0) tryEnqueue(px - 1, py);
-    if (px < workSize - 1) tryEnqueue(px + 1, py);
-    if (py > 0) tryEnqueue(px, py - 1);
-    if (py < workSize - 1) tryEnqueue(px, py + 1);
-  }
-
-  for (var i = 0; i < totalPixels; i++) {
-    var o = i * 4;
-    if (data[o + 3] === 0) continue;
-    var r = data[o];
-    var g = data[o + 1];
-    var b = data[o + 2];
-    if (mode === 'hero') {
-      if (r > 165 && b > 165 && g < 85) data[o + 3] = 0;
-    } else if (mode === 'green') {
-      if (g > 175 && r < 95 && b < 95 && g - r > 70 && g - b > 70) data[o + 3] = 0;
-    } else {
-      var rb = r > b ? r - b : b - r;
-      if (rb < 52 && r > 180 && b > 180 && g < 85) data[o + 3] = 0;
-    }
-  }
-
-  var toClear = new Int32Array(totalPixels);
-  for (var pass = 0; pass < 2; pass++) {
-    var clearCount = 0;
-    for (var y2 = 1; y2 < workSize - 1; y2++) {
-      var rowOff = y2 * workSize;
-      for (var x2 = 1; x2 < workSize - 1; x2++) {
-        var idx2 = rowOff + x2;
-        var o2 = idx2 * 4;
-        if (data[o2 + 3] === 0) continue;
-        if (
-          data[(idx2 - 1) * 4 + 3] !== 0 &&
-          data[(idx2 + 1) * 4 + 3] !== 0 &&
-          data[(idx2 - workSize) * 4 + 3] !== 0 &&
-          data[(idx2 + workSize) * 4 + 3] !== 0
-        ) continue;
-
-        var r2 = data[o2];
-        var g2 = data[o2 + 1];
-        var b2 = data[o2 + 2];
-        if (mode === 'hero') {
-          var mEx = (r2 + b2) * 0.5 - g2;
-          if (r2 - g2 > 28 && b2 - g2 > 28 && mEx > 34) {
-            toClear[clearCount++] = idx2;
-          } else if (r2 > g2 + 14 && b2 > g2 + 14) {
-            data[o2] = r2 < g2 + 6 ? r2 : g2 + 6;
-            data[o2 + 2] = b2 < g2 + 12 ? b2 : g2 + 12;
-          }
-        } else if (mode === 'green') {
-          var gEx = g2 - (r2 + b2) * 0.5;
-          if (g2 - r2 > 32 && g2 - b2 > 32 && gEx > 38) {
-            toClear[clearCount++] = idx2;
-          } else if (g2 > r2 + 18 && g2 > b2 + 18) {
-            var maxRB = r2 > b2 ? r2 : b2;
-            data[o2 + 1] = g2 < maxRB + 10 ? g2 : maxRB + 10;
-          }
-        } else {
-          var rb2 = r2 > b2 ? r2 - b2 : b2 - r2;
-          var mEx2 = (r2 + b2) * 0.5 - g2;
-          if (rb2 < 58 && r2 - g2 > 30 && b2 - g2 > 30 && mEx2 > 36) {
-            toClear[clearCount++] = idx2;
-          } else if (rb2 < 48 && r2 > g2 + 16 && b2 > g2 + 16) {
-            data[o2] = r2 < g2 + 8 ? r2 : g2 + 8;
-            data[o2 + 2] = b2 < g2 + 14 ? b2 : g2 + 14;
-          }
-        }
-      }
-    }
-    for (var c = 0; c < clearCount; c++) {
-      data[toClear[c] * 4 + 3] = 0;
-    }
-  }
-
-  var minX = workSize;
-  var minY = workSize;
-  var maxX = -1;
-  var maxY = -1;
-  for (var y3 = 0; y3 < workSize; y3++) {
-    var rOff = y3 * workSize;
-    for (var x3 = 0; x3 < workSize; x3++) {
-      if (data[(rOff + x3) * 4 + 3] > 20) {
-        if (x3 < minX) minX = x3;
-        if (x3 > maxX) maxX = x3;
-        if (y3 < minY) minY = y3;
-        if (y3 > maxY) maxY = y3;
-      }
-    }
-  }
-
-  self.postMessage(
-    { id: id, buffer: data.buffer, minX: minX, minY: minY, maxX: maxX, maxY: maxY },
-    [data.buffer]
-  );
-};
-`;
-
-interface PendingWorkerJob {
-  resolve: (result: ChromaKeyResult) => void;
-  reject: () => void;
-}
-
-let workerPool: Worker[] = [];
-let workerCursor = 0;
-let workerPoolFailed = false;
-let nextWorkerJobId = 1;
-const pendingWorkerJobs = new Map<number, PendingWorkerJob>();
-
-function getNextWorker(): Worker | null {
-  if (workerPoolFailed) return null;
-  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
-    workerPoolFailed = true;
-    return null;
-  }
-
-  if (workerPool.length === 0) {
-    try {
-      const poolSize = Math.min(4, Math.max(2, (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 2) || 2));
-      const blob = new Blob([CHROMA_WORKER_SOURCE], { type: 'application/javascript' });
-      const url = URL.createObjectURL(blob);
-      try {
-        for (let i = 0; i < poolSize; i++) {
-          const worker = new Worker(url);
-          worker.onmessage = (ev: MessageEvent<{ id: number } & ChromaKeyResult>) => {
-            const { id, buffer, minX, minY, maxX, maxY } = ev.data;
-            const job = pendingWorkerJobs.get(id);
-            if (job) {
-              pendingWorkerJobs.delete(id);
-              job.resolve({ buffer, minX, minY, maxX, maxY });
-            }
-          };
-          worker.onerror = () => {
-            workerPoolFailed = true;
-            terminateWorkerPool();
-            for (const [, job] of pendingWorkerJobs) {
-              job.reject();
-            }
-            pendingWorkerJobs.clear();
-          };
-          workerPool.push(worker);
-        }
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-    } catch {
-      workerPoolFailed = true;
-      terminateWorkerPool();
-      return null;
-    }
-  }
-
-  if (workerPool.length === 0) return null;
-  const worker = workerPool[workerCursor % workerPool.length];
-  workerCursor++;
-  return worker;
-}
-
-function terminateWorkerPool(): void {
-  for (const w of workerPool) {
-    try {
-      w.terminate();
-    } catch {
-      // Ignore termination errors
-    }
-  }
-  workerPool = [];
-  workerCursor = 0;
-}
-
+// Self-contained pure function serialized into Blob Workers AND used directly as
+// the main-thread fallback (zero duplication; references only standard JS builtins).
 function processChromaKeySync(
   buffer: ArrayBuffer,
   workSize: number,
@@ -420,24 +198,18 @@ function processChromaKeySync(
   let qHead = 0;
   let qTail = 0;
 
-  const isKeyPixel = (r: number, g: number, b: number): boolean => {
+  function isKeyPixel(r: number, g: number, b: number): boolean {
     if (mode === 'hero') {
-      if (r - g > 38 && b - g > 38) return true;
-      if (r > 145 && b > 145 && g < 115) return true;
-      return false;
+      return (r - g > 38 && b - g > 38) || (r > 145 && b > 145 && g < 115);
     }
     if (mode === 'green') {
-      if (g - r > 42 && g - b > 42) return true;
-      if (g > 155 && r < 115 && b < 115) return true;
-      return false;
+      return (g - r > 42 && g - b > 42) || (g > 155 && r < 115 && b < 115);
     }
     if (Math.abs(r - b) > 62) return false;
-    if (r - g > 42 && b - g > 42) return true;
-    if (r > 165 && b > 165 && g < 110) return true;
-    return false;
-  };
+    return (r - g > 42 && b - g > 42) || (r > 165 && b > 165 && g < 110);
+  }
 
-  const tryEnqueue = (x: number, y: number) => {
+  function tryEnqueue(x: number, y: number): void {
     const idx = y * workSize + x;
     if (visited[idx]) return;
     const o = idx * 4;
@@ -445,7 +217,7 @@ function processChromaKeySync(
       visited[idx] = 1;
       queue[qTail++] = idx;
     }
-  };
+  }
 
   for (let x = 0; x < workSize; x++) {
     tryEnqueue(x, 0);
@@ -486,38 +258,38 @@ function processChromaKeySync(
   for (let pass = 0; pass < 2; pass++) {
     let clearCount = 0;
     for (let y = 1; y < workSize - 1; y++) {
+      const rowOff = y * workSize;
       for (let x = 1; x < workSize - 1; x++) {
-        const idx = y * workSize + x;
+        const idx = rowOff + x;
         const o = idx * 4;
         if (data[o + 3] === 0) continue;
-        const touchesTransparent =
-          data[(idx - 1) * 4 + 3] === 0 ||
-          data[(idx + 1) * 4 + 3] === 0 ||
-          data[(idx - workSize) * 4 + 3] === 0 ||
-          data[(idx + workSize) * 4 + 3] === 0;
-        if (!touchesTransparent) continue;
+        if (
+          data[(idx - 1) * 4 + 3] !== 0 &&
+          data[(idx + 1) * 4 + 3] !== 0 &&
+          data[(idx - workSize) * 4 + 3] !== 0 &&
+          data[(idx + workSize) * 4 + 3] !== 0
+        ) {
+          continue;
+        }
         const r = data[o];
         const g = data[o + 1];
         const b = data[o + 2];
         if (mode === 'hero') {
-          const magentaExcess = (r + b) * 0.5 - g;
-          if (r - g > 28 && b - g > 28 && magentaExcess > 34) {
+          if (r - g > 28 && b - g > 28 && (r + b) * 0.5 - g > 34) {
             toClear[clearCount++] = idx;
           } else if (r > g + 14 && b > g + 14) {
             data[o] = Math.min(r, g + 6);
             data[o + 2] = Math.min(b, g + 12);
           }
         } else if (mode === 'green') {
-          const greenExcess = g - (r + b) * 0.5;
-          if (g - r > 32 && g - b > 32 && greenExcess > 38) {
+          if (g - r > 32 && g - b > 32 && g - (r + b) * 0.5 > 38) {
             toClear[clearCount++] = idx;
           } else if (g > r + 18 && g > b + 18) {
             data[o + 1] = Math.min(g, Math.max(r, b) + 10);
           }
         } else {
           const rbDiff = Math.abs(r - b);
-          const magentaExcess = (r + b) * 0.5 - g;
-          if (rbDiff < 58 && r - g > 30 && b - g > 30 && magentaExcess > 36) {
+          if (rbDiff < 58 && r - g > 30 && b - g > 30 && (r + b) * 0.5 - g > 36) {
             toClear[clearCount++] = idx;
           } else if (rbDiff < 48 && r > g + 16 && b > g + 16) {
             data[o] = Math.min(r, g + 8);
@@ -536,8 +308,9 @@ function processChromaKeySync(
   let maxX = -1;
   let maxY = -1;
   for (let y = 0; y < workSize; y++) {
+    const rowOff = y * workSize;
     for (let x = 0; x < workSize; x++) {
-      if (data[(y * workSize + x) * 4 + 3] > 20) {
+      if (data[(rowOff + x) * 4 + 3] > 20) {
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -547,6 +320,85 @@ function processChromaKeySync(
   }
 
   return { buffer: data.buffer, minX, minY, maxX, maxY };
+}
+
+interface PendingWorkerJob {
+  resolve: (result: ChromaKeyResult) => void;
+  reject: () => void;
+}
+
+let workerPool: Worker[] = [];
+let workerCursor = 0;
+let workerPoolFailed = false;
+let nextWorkerJobId = 1;
+const pendingWorkerJobs = new Map<number, PendingWorkerJob>();
+
+function getNextWorker(): Worker | null {
+  if (workerPoolFailed) return null;
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+    workerPoolFailed = true;
+    return null;
+  }
+
+  if (workerPool.length === 0) {
+    try {
+      const poolSize = Math.min(
+        4,
+        Math.max(2, (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 2) || 2)
+      );
+      const workerScript = `const run = (${processChromaKeySync.toString()});
+self.onmessage = function(e) {
+  const m = e.data;
+  const r = run(m.buffer, m.workSize, m.mode);
+  self.postMessage({ id: m.id, buffer: r.buffer, minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY }, [r.buffer]);
+};`;
+      const blob = new Blob([workerScript], { type: 'application/javascript' });
+      const url = URL.createObjectURL(blob);
+      try {
+        for (let i = 0; i < poolSize; i++) {
+          const worker = new Worker(url);
+          worker.onmessage = (ev: MessageEvent<{ id: number } & ChromaKeyResult>) => {
+            const { id, buffer, minX, minY, maxX, maxY } = ev.data;
+            const job = pendingWorkerJobs.get(id);
+            if (job) {
+              pendingWorkerJobs.delete(id);
+              job.resolve({ buffer, minX, minY, maxX, maxY });
+            }
+          };
+          worker.onerror = () => {
+            workerPoolFailed = true;
+            terminateWorkerPool();
+            for (const [, job] of pendingWorkerJobs) {
+              job.reject();
+            }
+            pendingWorkerJobs.clear();
+          };
+          workerPool.push(worker);
+        }
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      workerPoolFailed = true;
+      terminateWorkerPool();
+      return null;
+    }
+  }
+
+  if (workerPool.length === 0) return null;
+  return workerPool[workerCursor++ % workerPool.length];
+}
+
+function terminateWorkerPool(): void {
+  for (const w of workerPool) {
+    try {
+      w.terminate();
+    } catch {
+      // Ignore termination errors
+    }
+  }
+  workerPool = [];
+  workerCursor = 0;
 }
 
 function yieldTick(): Promise<void> {
@@ -1099,6 +951,46 @@ export function preloadAllArtAssets(
     }
   };
 
+  const tileTask = (
+    url: string,
+    label: string,
+    tileH: number,
+    cropInset: number,
+    tint: string,
+    assign: (tile: FeatheredTile) => void
+  ) =>
+    runAssetTask(url, label, async (img) => {
+      await yieldTick();
+      assign(buildFeatheredTile(img, PLAYFIELD_WIDTH, tileH, cropInset, TILE_FEATHER_PX, tint));
+      return true;
+    });
+
+  const spriteTask = (
+    url: string,
+    label: string,
+    workSize: number,
+    maxW: number,
+    maxH: number,
+    pad: number,
+    mode: 'magenta' | 'green',
+    assign: (sprite: HTMLCanvasElement, flash: HTMLCanvasElement) => void
+  ) =>
+    runAssetTask(url, label, async (img) => {
+      const sprite = await extractChromaKeySprite(img, workSize, maxW, maxH, pad, mode);
+      if (!sprite) return false;
+      assign(sprite, buildWhiteSilhouette(sprite));
+      return true;
+    });
+
+  const enemySpecs: Array<[string, EnemyArtKey, number, number, number, 'magenta' | 'green']> = [
+    [ASSET_URLS.enemyScout, 'scout', 256, 42, 38, 'green'],
+    [ASSET_URLS.enemyViper, 'viper', 256, 44, 40, 'green'],
+    [ASSET_URLS.enemyGunship, 'gunship', 320, 56, 52, 'green'],
+    [ASSET_URLS.enemyEscort, 'escort', 320, 48, 56, 'magenta'],
+    [ASSET_URLS.enemyFreighter, 'freighter', 320, 48, 60, 'magenta'],
+    [ASSET_URLS.enemyNaval, 'navalShip', 320, 52, 76, 'magenta'],
+  ];
+
   const tasks: Array<Promise<void>> = [
     // 1. Hero Starfighter (all 4 weapon loadouts + bank frames)
     runAssetTask(ASSET_URLS.heroShip, 'STAR-X 7 FIGHTER', async (img) => {
@@ -1108,239 +1000,64 @@ export function preloadAllArtAssets(
       return true;
     }),
 
-    // 2. Stage 1 — Emerald Jungle
-    runAssetTask(ASSET_URLS.jungleFiller, 'EMERALD JUNGLE', async (img) => {
-      await yieldTick();
-      state.jungleFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        JUNGLE_TILE_HEIGHT,
-        0.015,
-        TILE_FEATHER_PX,
-        'rgba(4, 16, 12, 0.14)'
-      );
-      return true;
-    }),
-    ...ASSET_URLS.jungle.map((url, index) =>
-      runAssetTask(url, 'EMERALD JUNGLE', async (img) => {
-        await yieldTick();
-        state.jungleTiles[index] = buildFeatheredTile(
-          img,
-          PLAYFIELD_WIDTH,
-          JUNGLE_TILE_HEIGHT,
-          0.015,
-          TILE_FEATHER_PX,
-          'rgba(4, 16, 12, 0.14)'
-        );
-        return true;
+    // 2. All 5 Sector Biomes (fillers + landmarks)
+    tileTask(ASSET_URLS.jungleFiller, 'EMERALD JUNGLE', JUNGLE_TILE_HEIGHT, 0.015, 'rgba(4, 16, 12, 0.14)', (t) => { state.jungleFiller = t; }),
+    ...ASSET_URLS.jungle.map((url, i) =>
+      tileTask(url, 'EMERALD JUNGLE', JUNGLE_TILE_HEIGHT, 0.015, 'rgba(4, 16, 12, 0.14)', (t) => { state.jungleTiles[i] = t; })
+    ),
+    tileTask(ASSET_URLS.seaFiller, 'AZURE ARCHIPELAGO', BIOME_TILE_HEIGHT, 0.018, 'rgba(4, 14, 34, 0.12)', (t) => { state.seaFiller = t; }),
+    ...ASSET_URLS.sea.map((url, i) =>
+      tileTask(url, 'AZURE ARCHIPELAGO', BIOME_TILE_HEIGHT, 0.025, 'rgba(4, 14, 34, 0.12)', (t) => { state.seaTiles[i] = t; })
+    ),
+    tileTask(ASSET_URLS.asteroidFiller, 'ASTEROID BELT', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 4, 16, 0.10)', (t) => { state.asteroidFiller = t; }),
+    tileTask(ASSET_URLS.asteroid, 'ASTEROID BELT', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 4, 16, 0.10)', (t) => { state.asteroidTile = t; }),
+    tileTask(ASSET_URLS.nebulaFiller, 'PRISM NEBULA', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 6, 20, 0.12)', (t) => { state.nebulaFiller = t; }),
+    tileTask(ASSET_URLS.nebula, 'PRISM NEBULA', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 6, 20, 0.12)', (t) => { state.nebulaTile = t; }),
+    tileTask(ASSET_URLS.armadaFiller, 'ARMADA HEART', BIOME_TILE_HEIGHT, 0.018, 'rgba(8, 4, 18, 0.10)', (t) => { state.armadaFiller = t; }),
+    tileTask(ASSET_URLS.armada, 'ARMADA HEART', BIOME_TILE_HEIGHT, 0.018, 'rgba(8, 4, 18, 0.10)', (t) => { state.armadaTile = t; }),
+
+    // 3. All 6 High-Detail Enemy Ship Sprites
+    ...enemySpecs.map(([url, key, work, maxW, maxH, mode]) =>
+      spriteTask(url, 'ENEMY SQUADRONS', work, maxW, maxH, 2, mode, (sprite, flash) => {
+        state.enemies[key].sprite = sprite;
+        state.enemies[key].hitFlash = flash;
       })
     ),
 
-    // 3. Stage 2 — Azure Archipelago
-    runAssetTask(ASSET_URLS.seaFiller, 'AZURE ARCHIPELAGO', async (img) => {
-      await yieldTick();
-      state.seaFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(4, 14, 34, 0.12)'
-      );
-      return true;
-    }),
-    ...ASSET_URLS.sea.map((url, index) =>
-      runAssetTask(url, 'AZURE ARCHIPELAGO', async (img) => {
-        await yieldTick();
-        state.seaTiles[index] = buildFeatheredTile(
-          img,
-          PLAYFIELD_WIDTH,
-          BIOME_TILE_HEIGHT,
-          0.025,
-          TILE_FEATHER_PX,
-          'rgba(4, 14, 34, 0.12)'
-        );
-        return true;
-      })
-    ),
-
-    // 4. Stage 3 — Orbital Asteroid Belt
-    runAssetTask(ASSET_URLS.asteroidFiller, 'ASTEROID BELT', async (img) => {
-      await yieldTick();
-      state.asteroidFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(6, 4, 16, 0.10)'
-      );
-      return true;
-    }),
-    runAssetTask(ASSET_URLS.asteroid, 'ASTEROID BELT', async (img) => {
-      await yieldTick();
-      state.asteroidTile = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(6, 4, 16, 0.10)'
-      );
-      return true;
-    }),
-
-    // 5. Stage 4 — Prism Nebula
-    runAssetTask(ASSET_URLS.nebulaFiller, 'PRISM NEBULA', async (img) => {
-      await yieldTick();
-      state.nebulaFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(6, 6, 20, 0.12)'
-      );
-      return true;
-    }),
-    runAssetTask(ASSET_URLS.nebula, 'PRISM NEBULA', async (img) => {
-      await yieldTick();
-      state.nebulaTile = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(6, 6, 20, 0.12)'
-      );
-      return true;
-    }),
-
-    // 6. Stage 5 — Armada Heart
-    runAssetTask(ASSET_URLS.armadaFiller, 'ARMADA HEART', async (img) => {
-      await yieldTick();
-      state.armadaFiller = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(8, 4, 18, 0.10)'
-      );
-      return true;
-    }),
-    runAssetTask(ASSET_URLS.armada, 'ARMADA HEART', async (img) => {
-      await yieldTick();
-      state.armadaTile = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(8, 4, 18, 0.10)'
-      );
-      return true;
-    }),
-
-    // 7. All 6 High-Detail Enemy Ship Sprites
-    runAssetTask(ASSET_URLS.enemyScout, 'ENEMY SQUADRONS', async (img) => {
-      const sprite = await extractChromaKeySprite(img, 256, 42, 38, 2, 'green');
-      if (!sprite) return false;
-      state.enemies.scout.sprite = sprite;
-      state.enemies.scout.hitFlash = buildWhiteSilhouette(sprite);
-      return true;
-    }),
-    runAssetTask(ASSET_URLS.enemyViper, 'ENEMY SQUADRONS', async (img) => {
-      const sprite = await extractChromaKeySprite(img, 256, 44, 40, 2, 'green');
-      if (!sprite) return false;
-      state.enemies.viper.sprite = sprite;
-      state.enemies.viper.hitFlash = buildWhiteSilhouette(sprite);
-      return true;
-    }),
-    runAssetTask(ASSET_URLS.enemyGunship, 'ENEMY SQUADRONS', async (img) => {
-      const sprite = await extractChromaKeySprite(img, 320, 56, 52, 2, 'green');
-      if (!sprite) return false;
-      state.enemies.gunship.sprite = sprite;
-      state.enemies.gunship.hitFlash = buildWhiteSilhouette(sprite);
-      return true;
-    }),
-    runAssetTask(ASSET_URLS.enemyEscort, 'ENEMY SQUADRONS', async (img) => {
-      const sprite = await extractChromaKeySprite(img, 320, 48, 56, 2, 'magenta');
-      if (!sprite) return false;
-      state.enemies.escort.sprite = sprite;
-      state.enemies.escort.hitFlash = buildWhiteSilhouette(sprite);
-      return true;
-    }),
-    runAssetTask(ASSET_URLS.enemyFreighter, 'ENEMY SQUADRONS', async (img) => {
-      const sprite = await extractChromaKeySprite(img, 320, 48, 60, 2, 'magenta');
-      if (!sprite) return false;
-      state.enemies.freighter.sprite = sprite;
-      state.enemies.freighter.hitFlash = buildWhiteSilhouette(sprite);
-      return true;
-    }),
-    runAssetTask(ASSET_URLS.enemyNaval, 'ENEMY SQUADRONS', async (img) => {
-      const sprite = await extractChromaKeySprite(img, 320, 52, 76, 2, 'magenta');
-      if (!sprite) return false;
-      state.enemies.navalShip.sprite = sprite;
-      state.enemies.navalShip.hitFlash = buildWhiteSilhouette(sprite);
-      return true;
-    }),
-
-    // 8. All 5 Sector Bosses (8 sprite sheets)
+    // 4. All 5 Sector Bosses (8 sprite sheets)
     runAssetTask(ASSET_URLS.bastionBoss, 'BOSS ARMADA', async (img) => {
       const bastion = await extractBastionBossArt(img);
       if (!bastion) return false;
       state.bastionBoss = bastion;
       return true;
     }),
-    runAssetTask(ASSET_URLS.castorBoss, 'BOSS ARMADA', async (img) => {
-      const castor = await extractChromaKeySprite(img, 384, 104, 106, 2, 'magenta');
-      if (!castor) return false;
-      state.twinsBoss.castor = castor;
-      state.twinsBoss.castorHitFlash = buildWhiteSilhouette(castor);
-      return true;
+    spriteTask(ASSET_URLS.castorBoss, 'BOSS ARMADA', 384, 104, 106, 2, 'magenta', (s, f) => {
+      state.twinsBoss.castor = s;
+      state.twinsBoss.castorHitFlash = f;
     }),
-    runAssetTask(ASSET_URLS.polluxBoss, 'BOSS ARMADA', async (img) => {
-      const pollux = await extractChromaKeySprite(img, 384, 104, 106, 2, 'magenta');
-      if (!pollux) return false;
-      state.twinsBoss.pollux = pollux;
-      state.twinsBoss.polluxHitFlash = buildWhiteSilhouette(pollux);
-      return true;
+    spriteTask(ASSET_URLS.polluxBoss, 'BOSS ARMADA', 384, 104, 106, 2, 'magenta', (s, f) => {
+      state.twinsBoss.pollux = s;
+      state.twinsBoss.polluxHitFlash = f;
     }),
-    runAssetTask(ASSET_URLS.drillerHead, 'BOSS ARMADA', async (img) => {
-      const head = await extractChromaKeySprite(img, 384, 112, 112, 2, 'magenta');
-      if (!head) return false;
-      state.drillerBoss.head = head;
-      state.drillerBoss.headHitFlash = buildWhiteSilhouette(head);
-      return true;
+    spriteTask(ASSET_URLS.drillerHead, 'BOSS ARMADA', 384, 112, 112, 2, 'magenta', (s, f) => {
+      state.drillerBoss.head = s;
+      state.drillerBoss.headHitFlash = f;
     }),
-    runAssetTask(ASSET_URLS.drillerSegment, 'BOSS ARMADA', async (img) => {
-      const seg = await extractChromaKeySprite(img, 320, 76, 84, 2, 'magenta');
-      if (!seg) return false;
-      state.drillerBoss.segment = seg;
-      state.drillerBoss.segmentHitFlash = buildWhiteSilhouette(seg);
-      return true;
+    spriteTask(ASSET_URLS.drillerSegment, 'BOSS ARMADA', 320, 76, 84, 2, 'magenta', (s, f) => {
+      state.drillerBoss.segment = s;
+      state.drillerBoss.segmentHitFlash = f;
     }),
-    runAssetTask(ASSET_URLS.aegisCore, 'BOSS ARMADA', async (img) => {
-      const core = await extractChromaKeySprite(img, 448, 156, 156, 2, 'green');
-      if (!core) return false;
-      state.aegis9Boss.core = core;
-      state.aegis9Boss.coreHitFlash = buildWhiteSilhouette(core);
-      return true;
+    spriteTask(ASSET_URLS.aegisCore, 'BOSS ARMADA', 448, 156, 156, 2, 'green', (s, f) => {
+      state.aegis9Boss.core = s;
+      state.aegis9Boss.coreHitFlash = f;
     }),
-    runAssetTask(ASSET_URLS.aegisPrism, 'BOSS ARMADA', async (img) => {
-      const prism = await extractChromaKeySprite(img, 256, 46, 60, 2, 'green');
-      if (!prism) return false;
-      state.aegis9Boss.prism = prism;
-      state.aegis9Boss.prismHitFlash = buildWhiteSilhouette(prism);
-      return true;
+    spriteTask(ASSET_URLS.aegisPrism, 'BOSS ARMADA', 256, 46, 60, 2, 'green', (s, f) => {
+      state.aegis9Boss.prism = s;
+      state.aegis9Boss.prismHitFlash = f;
     }),
-    runAssetTask(ASSET_URLS.vesperaQueen, 'BOSS ARMADA', async (img) => {
-      const queen = await extractChromaKeySprite(img, 512, 184, 184, 3, 'green');
-      if (!queen) return false;
-      state.vesperaBoss.queen = queen;
-      state.vesperaBoss.queenHitFlash = buildWhiteSilhouette(queen);
-      return true;
+    spriteTask(ASSET_URLS.vesperaQueen, 'BOSS ARMADA', 512, 184, 184, 3, 'green', (s, f) => {
+      state.vesperaBoss.queen = s;
+      state.vesperaBoss.queenHitFlash = f;
     }),
   ];
 

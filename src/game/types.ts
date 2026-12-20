@@ -97,7 +97,6 @@ export interface HudSnapshot {
   wingmen: number;
   shieldTier: number;
   magnetTier: number;
-  autoFire: boolean;
   muted: boolean;
   musicMuted: boolean;
   gamepadConnected: boolean;

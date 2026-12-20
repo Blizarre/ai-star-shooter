@@ -159,6 +159,23 @@ function drawStarfield(
   }
 }
 
+function drawBiomeBackdrop(
+  ctx: CanvasRenderingContext2D,
+  biome: BiomeId,
+  landmarks: Array<FeatheredTile | null>,
+  filler: FeatheredTile | null,
+  tileH: number,
+  scrollDist: number
+): void {
+  const ready = collectReadyTiles(landmarks);
+  if (filler || ready.length > 0) {
+    drawPacedBiomeStrip(ctx, ready, filler, tileH, scrollDist);
+  } else {
+    ctx.fillStyle = BIOME_BASE_FILL[biome];
+    ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
+  }
+}
+
 export function renderBiomeBackground(
   ctx: CanvasRenderingContext2D,
   biome: BiomeId,
@@ -168,21 +185,13 @@ export function renderBiomeBackground(
   const art = getArtAssets();
 
   if (biome === 'jungle') {
-    const readyJungle = collectReadyTiles(art.jungleTiles);
-    if (art.jungleFiller || readyJungle.length > 0) {
-      drawPacedBiomeStrip(ctx, readyJungle, art.jungleFiller, JUNGLE_TILE_HEIGHT, scrollDist);
-    } else {
-      ctx.fillStyle = BIOME_BASE_FILL.jungle;
-      ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
-    }
-
+    drawBiomeBackdrop(ctx, biome, art.jungleTiles, art.jungleFiller, JUNGLE_TILE_HEIGHT, scrollDist);
     const scrollShift = scrollDist * 1.28;
     const t14 = time * 1.4;
     let lastMoteColor = '';
     for (let i = 0; i < JUNGLE_MOTES.length; i++) {
       const m = JUNGLE_MOTES[i];
-      const mx =
-        ((m.baseX + Math.sin(t14 + m.phase) * 14 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
+      const mx = ((m.baseX + Math.sin(t14 + m.phase) * 14 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
       const my = ((m.baseY + scrollShift) % PLAYFIELD_HEIGHT) | 0;
       if (m.color !== lastMoteColor) {
         ctx.fillStyle = m.color;
@@ -194,85 +203,40 @@ export function renderBiomeBackground(
   }
 
   if (biome === 'sea') {
-    const readySea = collectReadyTiles(art.seaTiles);
-    if (art.seaFiller || readySea.length > 0) {
-      drawPacedBiomeStrip(ctx, readySea, art.seaFiller, BIOME_TILE_HEIGHT, scrollDist);
-    } else {
-      ctx.fillStyle = BIOME_BASE_FILL.sea;
-      ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
-    }
-
+    drawBiomeBackdrop(ctx, biome, art.seaTiles, art.seaFiller, BIOME_TILE_HEIGHT, scrollDist);
     const scrollShift = scrollDist * 1.05;
     const t16 = time * 1.6;
     const parity = ((time * 5) | 0) & 1;
-    ctx.fillStyle = 'rgba(224, 242, 254, 0.65)';
-    for (let i = parity; i < SEA_GLINTS.length; i += 2) {
-      const g = SEA_GLINTS[i];
-      const sx = ((g.baseX + Math.sin(t16 + g.phase) * 8 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
-      const sy = ((g.baseY + scrollShift) % PLAYFIELD_HEIGHT) | 0;
-      ctx.fillRect(sx, sy, 6, 2);
-    }
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.5)';
-    for (let i = 1 - parity; i < SEA_GLINTS.length; i += 2) {
-      const g = SEA_GLINTS[i];
-      const sx = ((g.baseX + Math.sin(t16 + g.phase) * 8 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
-      const sy = ((g.baseY + scrollShift) % PLAYFIELD_HEIGHT) | 0;
-      ctx.fillRect(sx, sy, 6, 2);
+    const glintPasses: Array<[number, string]> = [
+      [parity, 'rgba(224, 242, 254, 0.65)'],
+      [1 - parity, 'rgba(56, 189, 248, 0.5)'],
+    ];
+    for (const [startIdx, fill] of glintPasses) {
+      ctx.fillStyle = fill;
+      for (let i = startIdx; i < SEA_GLINTS.length; i += 2) {
+        const g = SEA_GLINTS[i];
+        const sx = ((g.baseX + Math.sin(t16 + g.phase) * 8 + PLAYFIELD_WIDTH) % PLAYFIELD_WIDTH) | 0;
+        const sy = ((g.baseY + scrollShift) % PLAYFIELD_HEIGHT) | 0;
+        ctx.fillRect(sx, sy, 6, 2);
+      }
     }
     return;
   }
 
-  if (biome === 'asteroid') {
-    readyTilesScratch.length = 0;
-    if (art.asteroidTile) readyTilesScratch.push(art.asteroidTile);
-    if (art.asteroidFiller || readyTilesScratch.length > 0) {
-      drawPacedBiomeStrip(
-        ctx,
-        readyTilesScratch,
-        art.asteroidFiller,
-        BIOME_TILE_HEIGHT,
-        scrollDist * 0.78
-      );
-    } else {
-      ctx.fillStyle = BIOME_BASE_FILL.asteroid;
-      ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
-    }
-    drawStarfield(ctx, scrollDist, time, 1.15);
-    return;
-  }
+  const spaceCfg =
+    biome === 'asteroid'
+      ? { tile: art.asteroidTile, filler: art.asteroidFiller, scrollMult: 0.78, starSpeed: 1.15 }
+      : biome === 'nebula'
+        ? { tile: art.nebulaTile, filler: art.nebulaFiller, scrollMult: 0.75, starSpeed: 1.35 }
+        : { tile: art.armadaTile, filler: art.armadaFiller, scrollMult: 0.78, starSpeed: 1.45 };
 
-  if (biome === 'nebula') {
-    readyTilesScratch.length = 0;
-    if (art.nebulaTile) readyTilesScratch.push(art.nebulaTile);
-    if (art.nebulaFiller || readyTilesScratch.length > 0) {
-      drawPacedBiomeStrip(
-        ctx,
-        readyTilesScratch,
-        art.nebulaFiller,
-        BIOME_TILE_HEIGHT,
-        scrollDist * 0.75
-      );
-    } else {
-      ctx.fillStyle = BIOME_BASE_FILL.nebula;
-      ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
-    }
-    drawStarfield(ctx, scrollDist, time, 1.35);
-    return;
-  }
-
-  readyTilesScratch.length = 0;
-  if (art.armadaTile) readyTilesScratch.push(art.armadaTile);
-  if (art.armadaFiller || readyTilesScratch.length > 0) {
-    drawPacedBiomeStrip(
-      ctx,
-      readyTilesScratch,
-      art.armadaFiller,
-      BIOME_TILE_HEIGHT,
-      scrollDist * 0.78
-    );
-  } else {
-    ctx.fillStyle = BIOME_BASE_FILL.armada;
-    ctx.fillRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
-  }
-  drawStarfield(ctx, scrollDist, time, 1.45);
+  drawBiomeBackdrop(
+    ctx,
+    biome,
+    spaceCfg.tile ? [spaceCfg.tile] : [],
+    spaceCfg.filler,
+    BIOME_TILE_HEIGHT,
+    scrollDist * spaceCfg.scrollMult
+  );
+  drawStarfield(ctx, scrollDist, time, spaceCfg.starSpeed);
 }
