@@ -1,4 +1,4 @@
-import { Music, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { Maximize, Minimize, Music, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { STAGES, WEAPON_LIST } from '../game/constants';
 import type { HudSnapshot, WeaponId } from '../game/types';
 import {
@@ -12,22 +12,26 @@ import {
 
 interface GameHudProps {
   hud: HudSnapshot;
+  isFullscreen: boolean;
   onSelectWeapon: (w: WeaponId) => void;
   onTriggerEmp: () => void;
   onInsertCoin: () => void;
   onToggleMute: () => void;
   onToggleMusicMute: () => void;
+  onToggleFullscreen: () => void;
   onTogglePause: () => void;
   onRestart: () => void;
 }
 
 export function GameHud({
   hud,
+  isFullscreen,
   onSelectWeapon,
   onTriggerEmp,
   onInsertCoin,
   onToggleMute,
   onToggleMusicMute,
+  onToggleFullscreen,
   onTogglePause,
   onRestart,
 }: GameHudProps) {
@@ -215,6 +219,24 @@ export function GameHud({
             <button
               type="button"
               tabIndex={-1}
+              aria-pressed={isFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleFullscreen();
+              }}
+              className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center bg-[#0A1128]/90 hover:bg-[#172554] border-2 border-cyan-500/60 text-cyan-200 cursor-pointer"
+            >
+              {isFullscreen ? (
+                <Minimize className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              ) : (
+                <Maximize className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
               aria-label="Pause game"
               title="Pause (P / Esc)"
               onClick={(e) => {
@@ -340,5 +362,355 @@ export function GameHud({
         </div>
       </div>
     </div>
+  );
+}
+
+interface MobileHudHeaderProps {
+  hud: HudSnapshot;
+  isFullscreen: boolean;
+  onInsertCoin: () => void;
+  onToggleMute: () => void;
+  onToggleMusicMute: () => void;
+  onToggleFullscreen: () => void;
+  onTogglePause: () => void;
+  onRestart: () => void;
+}
+
+export function MobileHudHeader({
+  hud,
+  isFullscreen,
+  onInsertCoin,
+  onToggleMute,
+  onToggleMusicMute,
+  onToggleFullscreen,
+  onTogglePause,
+  onRestart,
+}: MobileHudHeaderProps) {
+  const bossPct = Math.max(0, Math.min(100, Math.round(hud.bossHpRatio * 100)));
+
+  return (
+    <header
+      data-testid="mobile-hud-header"
+      className="relative z-10 shrink-0 w-full bg-[#050814] border-b border-slate-800/80 px-1.5 pb-1 safe-top select-none"
+    >
+      {/* Row 1: Compact Score/Lives + Scrap/Vitality + 2x2 Utility Controls */}
+      <div className="flex items-stretch justify-between gap-1.5 w-full">
+        {/* Score & Credits */}
+        <div className="flex-1 min-w-0 flex flex-col justify-between bg-[#080D20] border-2 border-cyan-500/50 px-1.5 py-1">
+          <div className="flex items-baseline justify-between gap-1">
+            <span className="font-pixel text-[7px] text-cyan-300">SCORE</span>
+            {hud.multiplier > 1 && (
+              <span className="font-pixel text-[7px] text-amber-300 whitespace-nowrap">
+                ×{hud.multiplier}
+              </span>
+            )}
+          </div>
+          <div
+            className="font-pixel text-[11px] leading-tight text-white hud-stroke truncate"
+            data-testid="hud-score"
+          >
+            {hud.score.toLocaleString()}
+          </div>
+          <div className="mt-0.5 pt-0.5 border-t border-slate-700/80 flex items-center justify-between gap-1">
+            <div
+              className="flex items-center gap-1 shrink-0"
+              aria-label={`Lives ${hud.lives} of ${hud.maxLives}`}
+            >
+              <ArcadeCoinIcon className="w-3 h-3 shrink-0" />
+              <span
+                className="font-pixel text-[8px] text-amber-300 whitespace-nowrap"
+                data-testid="hud-lives"
+              >
+                ×{hud.lives}
+              </span>
+            </div>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.lives >= hud.maxLives}
+              aria-label="Insert coin to add life"
+              title="Insert Coin (+1 Life)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onInsertCoin();
+              }}
+              className={`px-1.5 py-0.5 font-pixel text-[7px] border transition-colors whitespace-nowrap shrink-0 ${
+                hud.lives >= hud.maxLives
+                  ? 'bg-[#0B1226] border-slate-700 text-slate-500 cursor-not-allowed'
+                  : 'bg-[#2A1B05] hover:bg-[#3F2908] border-amber-400 text-amber-200 cursor-pointer'
+              }`}
+            >
+              {hud.lives >= hud.maxLives ? 'MAX' : '+COIN'}
+            </button>
+          </div>
+        </div>
+
+        {/* Scrap, Hull/Shield & Utility Controls */}
+        <div className="flex items-stretch gap-1 shrink-0">
+          <div className="flex flex-col justify-between items-end bg-[#080D20] border-2 border-amber-400/55 px-1.5 py-1 shrink-0">
+            <div className="flex items-center gap-1">
+              <ScrapGearIcon className="w-3 h-3 shrink-0" />
+              <span
+                className="font-pixel text-[9px] text-amber-200 whitespace-nowrap"
+                data-testid="hud-scrap"
+              >
+                {hud.scrap}G
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <div className="flex items-center gap-0.5" aria-label={`Hull ${hud.hull} of ${hud.maxHull}`}>
+                {Array.from({ length: hud.maxHull }).map((_, i) => (
+                  <HullCoreIcon key={`m-hull-${i}`} filled={i < hud.hull} className="w-3 h-3" />
+                ))}
+              </div>
+              <div className="flex items-center gap-0.5" aria-label={`Shield ${hud.shield} of ${hud.maxShield}`}>
+                {Array.from({ length: hud.maxShield }).map((_, i) => (
+                  <ShieldSocketIcon
+                    key={`m-sh-${i}`}
+                    filled={i < hud.shield}
+                    className="w-3 h-3"
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-pressed={hud.musicMuted}
+              aria-label={hud.musicMuted ? 'Turn music on' : 'Cut music'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMusicMute();
+              }}
+              className={`relative w-7 h-7 flex items-center justify-center border-2 cursor-pointer ${
+                hud.musicMuted
+                  ? 'bg-[#210D1B] border-rose-500/70 text-rose-300'
+                  : 'bg-[#0A1128] border-cyan-500/60 text-cyan-200'
+              }`}
+            >
+              <Music className="w-3.5 h-3.5" />
+              {hud.musicMuted && (
+                <span
+                  aria-hidden="true"
+                  className="absolute w-4 h-0.5 bg-rose-400 rotate-45 pointer-events-none"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMute();
+              }}
+              className="w-7 h-7 flex items-center justify-center bg-[#0A1128] border-2 border-cyan-500/60 text-cyan-200 cursor-pointer"
+            >
+              {hud.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Pause game"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTogglePause();
+              }}
+              className="w-7 h-7 flex items-center justify-center bg-[#0A1128] border-2 border-cyan-500/60 text-cyan-200 cursor-pointer"
+            >
+              <Pause className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Restart run"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRestart();
+              }}
+              className="w-7 h-7 flex items-center justify-center bg-[#0A1128] border-2 border-amber-500/60 text-amber-200 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 2: Constant-Height Stage Status / Boss HP Strip + Fullscreen Toggle (never resizes playfield) */}
+      <div className="mt-1 flex items-center gap-1 w-full h-7">
+        <div className="flex-1 min-w-0 h-full">
+          {hud.bossActive ? (
+            <div className="relative w-full h-full bg-[#13081F] border border-rose-500/80 overflow-hidden flex items-center justify-between px-2">
+              <div
+                className="absolute inset-y-0 left-0 bg-rose-600/85"
+                style={{ width: `${bossPct}%` }}
+              />
+              <span className="relative z-10 font-pixel text-[8px] text-white hud-stroke truncate pr-2">
+                {hud.bossName}
+              </span>
+              <span className="relative z-10 font-pixel text-[8px] text-amber-200 hud-stroke whitespace-nowrap shrink-0">
+                P{hud.bossPhase}
+              </span>
+            </div>
+          ) : (
+            <div className="w-full h-full bg-[#080D20] border border-slate-700/80 px-2 flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold text-slate-200 tracking-wide truncate">
+                Stage {hud.stageNumber}: {hud.stageName}
+                {hud.loop > 1 ? ` · L${hud.loop}` : ''}
+              </span>
+              <span className="font-pixel text-[8px] text-cyan-300 whitespace-nowrap shrink-0">
+                {hud.powerSurgeTimer > 0
+                  ? `SURGE ${hud.powerSurgeTimer.toFixed(1)}S`
+                  : `W${hud.waveNumber}/${hud.totalWaves}`}
+              </span>
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-pressed={isFullscreen}
+          aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+          title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleFullscreen();
+          }}
+          className="w-7 h-7 shrink-0 flex items-center justify-center bg-[#0A1128] border-2 border-cyan-500/60 text-cyan-200 cursor-pointer"
+        >
+          {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+        </button>
+      </div>
+    </header>
+  );
+}
+
+export function MobileStageOverlay({ hud }: { hud: HudSnapshot }) {
+  if (!hud.bossWarning && (hud.bossActive || !hud.stageBanner)) return null;
+
+  return (
+    <div className="pointer-events-none absolute inset-x-2 top-3 z-10 flex flex-col items-center">
+      {hud.bossWarning && (
+        <div className="bg-[#2A0812]/95 border-2 border-amber-400 px-3 py-1.5 text-center animate-warning">
+          <div className="font-pixel text-[9px] text-amber-300">
+            WARNING · BOSS APPROACHING
+          </div>
+          <div className="text-[10px] font-bold text-rose-200 mt-0.5">
+            {hud.bossWarningText}
+          </div>
+        </div>
+      )}
+
+      {!hud.bossActive && !hud.bossWarning && hud.stageBanner && (
+        <div className="bg-[#080F24]/90 border-2 border-cyan-400/75 px-3 py-1.5 text-center">
+          <div className="font-pixel text-[9px] text-cyan-200">{hud.stageBanner}</div>
+          <div className="text-[10px] font-semibold text-amber-300 mt-0.5">
+            {STAGES[hud.stageNumber - 1]?.subtitle}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface MobileHudFooterProps {
+  hud: HudSnapshot;
+  onSelectWeapon: (w: WeaponId) => void;
+  onTriggerEmp: () => void;
+}
+
+export function MobileHudFooter({
+  hud,
+  onSelectWeapon,
+  onTriggerEmp,
+}: MobileHudFooterProps) {
+  return (
+    <footer
+      data-testid="mobile-hud-footer"
+      className="relative z-10 shrink-0 w-full bg-[#050814] border-t border-slate-800/80 px-1.5 pt-1 safe-bottom select-none"
+    >
+      {/* Slim Overdrive Bar */}
+      <div className="flex items-center gap-2 mb-1 px-0.5">
+        <span
+          className={`font-pixel text-[7px] whitespace-nowrap shrink-0 ${
+            hud.overdriveActive ? 'text-amber-300' : 'text-cyan-300'
+          }`}
+        >
+          {hud.overdriveActive ? 'OVERDRIVE 2X' : 'OVERDRIVE'}
+        </span>
+        <div className="flex-1 h-2 bg-[#060917] border border-slate-700 overflow-hidden">
+          <div
+            className={`h-full ${hud.overdriveActive ? 'bg-amber-400' : 'bg-cyan-400'}`}
+            style={{ width: `${Math.max(0, Math.min(100, hud.overdrive))}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Weapons 1-4 + EMP Trigger */}
+      <div className="flex items-stretch gap-1.5 w-full">
+        <div className="flex-1 grid grid-cols-4 gap-1 bg-[#080D20] border-2 border-slate-700 p-0.5">
+          {WEAPON_LIST.map((w) => {
+            const lv = hud.weapons[w.id];
+            const unlocked = lv > 0;
+            const active = hud.activeWeapon === w.id;
+            return (
+              <button
+                key={w.id}
+                type="button"
+                tabIndex={-1}
+                disabled={!unlocked}
+                aria-label={`${w.name} level ${lv}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onSelectWeapon(w.id);
+                }}
+                className={`flex flex-col items-center justify-center py-1 px-0.5 border transition-colors ${
+                  active
+                    ? 'bg-[#16254A] border-cyan-300 text-white'
+                    : unlocked
+                      ? 'bg-[#0C142B] border-slate-700 text-slate-300 cursor-pointer'
+                      : 'bg-[#070B18] border-slate-800/80 text-slate-600 opacity-50 cursor-not-allowed'
+                }`}
+              >
+                <div className="flex items-center gap-0.5">
+                  <span className="font-pixel text-[7px] text-slate-400">{w.keyNum}</span>
+                  <WeaponGlyph weapon={w.id} className="w-3.5 h-3.5" />
+                </div>
+                <span className="font-pixel text-[7px] mt-0.5 whitespace-nowrap">
+                  {unlocked ? `LV${lv}` : 'LOCK'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          disabled={hud.empBombs <= 0}
+          aria-label={`Trigger EMP Nova (${hud.empBombs} remaining)`}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onTriggerEmp();
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 px-2 py-1 border-2 transition-colors shrink-0 ${
+            hud.empBombs > 0
+              ? 'bg-[#0A1836] border-cyan-400 text-cyan-100 active:bg-[#102652] cursor-pointer'
+              : 'bg-[#080D1E] border-slate-800 text-slate-500 cursor-not-allowed'
+          }`}
+        >
+          <div className="flex items-center gap-0.5">
+            {Array.from({ length: Math.min(5, Math.max(3, hud.empBombs)) }).map((_, i) => (
+              <EmpBombIcon key={`m-emp-${i}`} filled={i < hud.empBombs} className="w-3 h-3" />
+            ))}
+          </div>
+          <span className="font-pixel text-[7px] whitespace-nowrap">EMP</span>
+        </button>
+      </div>
+    </footer>
   );
 }

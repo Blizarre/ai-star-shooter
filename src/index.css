@@ -36,6 +36,58 @@
   image-rendering: crisp-edges;
 }
 
+.playfield-stage {
+  container-type: size;
+}
+
+.playfield-frame {
+  width: min(100cqw, calc(100cqh * 3 / 4));
+  height: min(100cqh, calc(100cqw * 4 / 3));
+}
+
+.app-shell {
+  height: 100%;
+  height: 100dvh;
+}
+
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  .app-shell {
+    height: 100%;
+  }
+}
+
+.playfield-stage-mobile {
+  flex: 1 1 0%;
+  min-height: 0;
+  max-height: calc(100vw * 4 / 3);
+}
+
+.safe-top {
+  padding-top: calc(env(safe-area-inset-top) + 0.375rem);
+}
+
+.safe-bottom {
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+}
+
+.safe-top-offset {
+  top: calc(env(safe-area-inset-top) + 0.5rem);
+}
+
+.safe-title-top {
+  padding-top: calc(env(safe-area-inset-top) + 3.25rem);
+}
+
+@media (min-width: 640px) {
+  .safe-top-offset {
+    top: 1rem;
+  }
+
+  .safe-title-top {
+    padding-top: 2.5rem;
+  }
+}
+
 .hud-stroke {
   text-shadow:
     0 2px 0 #050814,

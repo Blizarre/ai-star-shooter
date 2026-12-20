@@ -6,8 +6,10 @@ import {
   BIOME_LANDMARK_CYCLE,
   canBuyShopItem,
   circleHit,
+  computeBossMotionPosition,
   computeKillScore,
   computeStageClearBonus,
+  computeTwinPosition,
   computeWeaponMaxDps,
   createInitialUpgrades,
   cycleWeapon,
@@ -31,7 +33,9 @@ import {
   resolveShipDestruction,
   sanitizeInitials,
   smoothFrameDelta,
+  stepBossEntryDescent,
   TOUCH_POINTER_Y_OFFSET,
+  TWINS_ENTRY_HALF_SPAN,
 } from './rules';
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, SEED_HIGH_SCORES } from './constants';
 import { ChiptuneAudio, TRACKS, type MusicTrack } from './audio';
@@ -313,16 +317,18 @@ test('Arcade coin insertion caps at 9 lives, triggers reserve respawn vs CONTINU
   assert.equal(isOneCoinClear('defeat', 1), false);
 });
 
-test('Ironclad Bastion dreadnought core stays invincible until both wing guns are destroyed', () => {
-  assert.equal(isBossCoreInvincible('bastion', [{ alive: true }, { alive: true }]), true);
-  assert.equal(isBossCoreInvincible('bastion', [{ alive: false }, { alive: true }]), true);
-  assert.equal(isBossCoreInvincible('bastion', [{ alive: true }, { alive: false }]), true);
-  assert.equal(isBossCoreInvincible('bastion', [{ alive: false }, { alive: false }]), false);
+test('All multi-part boss cores stay invincible until all parts are destroyed (except Twins)', () => {
+  for (const bossId of ['bastion', 'driller', 'aegis9', 'vespera'] as const) {
+    assert.equal(isBossCoreInvincible(bossId, [{ alive: true }, { alive: true }]), true);
+    assert.equal(isBossCoreInvincible(bossId, [{ alive: false }, { alive: true }]), true);
+    assert.equal(isBossCoreInvincible(bossId, [{ alive: true }, { alive: false }]), true);
+    assert.equal(isBossCoreInvincible(bossId, [{ alive: false }, { alive: false }]), false);
+    assert.equal(isBossCoreInvincible(bossId, []), false);
+  }
 
-  // Other bosses remain directly damageable
-  assert.equal(isBossCoreInvincible('driller', [{ alive: true }]), false);
-  assert.equal(isBossCoreInvincible('aegis9', [{ alive: true }]), false);
-  assert.equal(isBossCoreInvincible('vespera', [{ alive: true }]), false);
+  // Stage 2 Twins (Castor & Pollux) fight directly as twin parts without an invincible core
+  assert.equal(isBossCoreInvincible('twins', [{ alive: true }, { alive: true }]), false);
+  assert.equal(isBossCoreInvincible('twins', [{ alive: false }, { alive: true }]), false);
 });
 
 test('Touch pointer places ship one ship length above finger while mouse stays 1:1', () => {
@@ -458,6 +464,218 @@ test('hasHudSnapshotChanged skips redundant updates when HUD state is unchanged'
     hasHudSnapshotChanged(base, { ...base, weapons: { ...base.weapons, plasma: 1 } }),
     true
   );
+});
+
+test('All 5 bosses enter smoothly and oscillate without teleports, freezes, or phase snaps', () => {
+  const dt = 1 / 60;
+  const centerBosses = ['bastion', 'driller', 'aegis9', 'vespera'] as const;
+
+  for (const bossId of centerBosses) {
+    const targetY = bossId === 'bastion' ? 158 : 148;
+    const startPos = computeBossMotionPosition(bossId, 0, PLAYFIELD_WIDTH, targetY);
+    assert.equal(startPos.x, PLAYFIELD_WIDTH * 0.5);
+    assert.equal(startPos.y, targetY);
+
+    let y = -96;
+    let x = PLAYFIELD_WIDTH * 0.5;
+    let entered = false;
+    let motionPhase = 0;
+    let wentAboveTargetY = false;
+
+    for (let frame = 0; frame < 600; frame++) {
+      const prevX = x;
+      const prevY = y;
+      if (!entered) {
+        const res = stepBossEntryDescent(y, targetY, dt);
+        y = res.y;
+        entered = res.entered;
+      } else {
+        motionPhase += dt;
+        const pos = computeBossMotionPosition(bossId, motionPhase, PLAYFIELD_WIDTH, targetY);
+        x = pos.x;
+        y = pos.y;
+        if (y < targetY - 1) wentAboveTargetY = true;
+      }
+      const stepDist = Math.hypot(x - prevX, y - prevY);
+      assert.ok(
+        stepDist < 7,
+        `${bossId} jumped ${stepDist.toFixed(2)}px on frame ${frame} (entered=${entered})`
+      );
+    }
+
+    assert.equal(entered, true);
+    if (bossId !== 'bastion') {
+      assert.equal(wentAboveTargetY, true, `${bossId} should oscillate above targetY without freezing`);
+    }
+  }
+
+  // Stage 2 Twins: exact match on entry lanes + zero teleport when Phase 2 speeds up 1.55x
+  const targetY = 148;
+  let twinY = -96;
+  let entered = false;
+  let motionPhase = 0;
+  let cX = PLAYFIELD_WIDTH * 0.5 - TWINS_ENTRY_HALF_SPAN;
+  let cY = twinY;
+  let pX = PLAYFIELD_WIDTH * 0.5 + TWINS_ENTRY_HALF_SPAN;
+  let pY = twinY;
+
+  for (let frame = 0; frame < 600; frame++) {
+    const prevCX = cX;
+    const prevCY = cY;
+    const prevPX = pX;
+    const prevPY = pY;
+
+    if (!entered) {
+      const res = stepBossEntryDescent(twinY, targetY, dt);
+      twinY = res.y;
+      cY = twinY;
+      pY = twinY;
+      entered = res.entered;
+    } else {
+      const speedMult = frame >= 300 ? 1.55 : 1.0;
+      motionPhase += dt * speedMult;
+      const cPos = computeTwinPosition(0, motionPhase, PLAYFIELD_WIDTH, targetY);
+      const pPos = computeTwinPosition(1, motionPhase, PLAYFIELD_WIDTH, targetY);
+      cX = cPos.x;
+      cY = cPos.y;
+      pX = pPos.x;
+      pY = pPos.y;
+    }
+
+    assert.ok(Math.hypot(cX - prevCX, cY - prevCY) < 8, `Castor jumped on frame ${frame}`);
+    assert.ok(Math.hypot(pX - prevPX, pY - prevPY) < 8, `Pollux jumped on frame ${frame}`);
+  }
+});
+
+test('ChiptuneAudio configures iOS playback audioSession, guards non-gesture creation, and resumes interrupted state', () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  let createdCount = 0;
+  let resumeCalls = 0;
+  let silentKickStarts = 0;
+
+  const makeParam = () => ({
+    value: 0,
+    setValueAtTime() {},
+    setTargetAtTime() {},
+    cancelScheduledValues() {},
+    linearRampToValueAtTime() {},
+    exponentialRampToValueAtTime() {},
+  });
+
+  const makeNode = () => ({
+    gain: makeParam(),
+    threshold: makeParam(),
+    knee: makeParam(),
+    ratio: makeParam(),
+    attack: makeParam(),
+    release: makeParam(),
+    frequency: makeParam(),
+    delayTime: makeParam(),
+    type: 'lowpass',
+    connect() {},
+  });
+
+  const mockCtxInstances: MockAudioContext[] = [];
+
+  let closeCalls = 0;
+
+  class MockAudioContext {
+    state = 'suspended';
+    sampleRate = 44100;
+    currentTime = 0;
+    destination = {};
+    onstatechange: (() => void) | null = null;
+    constructor() {
+      createdCount++;
+      mockCtxInstances.push(this);
+    }
+    resume() {
+      resumeCalls++;
+      this.state = 'running';
+      if (this.onstatechange) this.onstatechange();
+      return Promise.resolve();
+    }
+    close() {
+      closeCalls++;
+      this.state = 'closed';
+      return Promise.resolve();
+    }
+    createDynamicsCompressor() { return makeNode(); }
+    createBiquadFilter() { return makeNode(); }
+    createGain() { return makeNode(); }
+    createDelay() { return makeNode(); }
+    createChannelMerger() { return makeNode(); }
+    createPeriodicWave() { return {}; }
+    createBuffer(_ch: number, len: number) {
+      const data = new Float32Array(len);
+      return { getChannelData: () => data };
+    }
+    createBufferSource() {
+      return {
+        buffer: null,
+        connect() {},
+        start() { silentKickStarts++; },
+      };
+    }
+  }
+
+  const audioSession = { type: 'ambient' };
+  const prevPerf = globalThis.performance;
+  let fakeNow = 1000;
+  Object.defineProperty(globalThis, 'performance', {
+    configurable: true,
+    value: { now: () => fakeNow },
+  });
+  (globalThis as { window?: unknown }).window = {
+    navigator: { audioSession },
+    AudioContext: MockAudioContext,
+    setInterval: () => 42,
+    clearInterval: () => {},
+  };
+
+  try {
+    const audio = new ChiptuneAudio();
+
+    // Non-gesture resume before any AudioContext exists should not prematurely create one
+    audio.unlock(false);
+    assert.equal(createdCount, 0);
+
+    // First user gesture sets iOS audioSession to playback, creates AudioContext, resumes it, and kicks hardware
+    audio.unlock(true);
+    assert.equal(audioSession.type, 'playback');
+    assert.equal(createdCount, 1);
+    assert.equal(resumeCalls, 1);
+    assert.equal(silentKickStarts, 1);
+    const ctx = mockCtxInstances[0];
+    assert.ok(ctx);
+    assert.equal(ctx.state, 'running');
+
+    // Simulate iOS WebKit putting AudioContext into 'interrupted' state after app-switch / screen lock
+    ctx.currentTime = 1.25;
+    ctx.state = 'interrupted';
+    audio.unlock(false);
+    assert.equal(resumeCalls, 2);
+    assert.equal(ctx.state, 'running');
+
+    // Simulate a frozen WebKit AudioContext stuck at currentTime === 0 after >500ms
+    ctx.currentTime = 0;
+    fakeNow += 800;
+    audio.unlock(true);
+    assert.equal(closeCalls, 1);
+    assert.equal(createdCount, 2);
+    assert.equal(mockCtxInstances[1]?.state, 'running');
+    audio.stopMusic();
+  } finally {
+    Object.defineProperty(globalThis, 'performance', {
+      configurable: true,
+      value: prevPerf,
+    });
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
 });
 
 

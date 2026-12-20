@@ -1,8 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { GameHud } from './components/GameHud';
+import {
+  GameHud,
+  MobileHudFooter,
+  MobileHudHeader,
+  MobileStageOverlay,
+} from './components/GameHud';
+import { LoadingScreen } from './components/LoadingScreen';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { ScrapHangar } from './components/ScrapHangar';
 import { ContinueModal, HighScoresModal, PauseModal, RunEndModal } from './components/StatusModal';
 import { TitleScreen } from './components/TitleScreen';
+import { detectIsIOS, detectIsStandalone } from './hooks/usePWAInstall';
+import {
+  getArtLoadProgress,
+  isArtAssetsReady,
+  preloadAllArtAssets,
+  subscribeArtLoadProgress,
+  type ArtLoadProgress,
+} from './game/artAssets';
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, STAGES } from './game/constants';
 import { StarXEngine } from './game/engine';
 import {
@@ -103,11 +118,185 @@ function makeDefaultHud(highScore: number): HudSnapshot {
   };
 }
 
+function useIsMobileViewport(): boolean {
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false
+  );
+
+  useEffect(() => {
+    const mql = window.matchMedia('(max-width: 639px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+
+  return isMobile;
+}
+
+function getFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null;
+  const doc = document as Document & { webkitFullscreenElement?: Element | null };
+  return document.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
+function isEmbeddedInIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function useFullscreen(): {
+  isFullscreen: boolean;
+  isTheaterMode: boolean;
+  fullscreenNotice: string | null;
+  toggleFullscreen: () => void;
+} {
+  const [nativeFullscreen, setNativeFullscreen] = useState<boolean>(() =>
+    Boolean(getFullscreenElement())
+  );
+  const [theaterMode, setTheaterMode] = useState<boolean>(false);
+  const [fullscreenNotice, setFullscreenNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  const showNotice = useCallback((msg: string) => {
+    setFullscreenNotice(msg);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setFullscreenNotice(null);
+      noticeTimerRef.current = null;
+    }, 3800);
+  }, []);
+
+  useEffect(() => {
+    const sync = () => {
+      const active = Boolean(getFullscreenElement());
+      setNativeFullscreen(active);
+      if (active) {
+        setTheaterMode(false);
+        setFullscreenNotice(null);
+      }
+    };
+    document.addEventListener('fullscreenchange', sync);
+    document.addEventListener('webkitfullscreenchange', sync as EventListener);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      document.removeEventListener('webkitfullscreenchange', sync as EventListener);
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const activateTheaterFallback = useCallback(() => {
+    setTheaterMode((prev) => {
+      const next = !prev;
+      if (next) {
+        if (isEmbeddedInIframe()) {
+          showNotice('THEATER MODE · OPEN APP IN NEW TAB FOR TRUE FULLSCREEN');
+        } else if (detectIsIOS() && !detectIsStandalone()) {
+          showNotice('FOR IPHONE FULLSCREEN: SAFARI SHARE → ADD TO HOME SCREEN');
+        } else {
+          showNotice('THEATER MODE · BROWSER BLOCKED NATIVE FULLSCREEN');
+        }
+      } else {
+        setFullscreenNotice(null);
+      }
+      return next;
+    });
+  }, [showNotice]);
+
+  const toggleFullscreen = useCallback(() => {
+    const doc = document as Document & {
+      webkitFullscreenEnabled?: boolean;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+
+    if (getFullscreenElement()) {
+      try {
+        if (document.exitFullscreen) {
+          void document.exitFullscreen().catch(() => {});
+        } else if (doc.webkitExitFullscreen) {
+          void Promise.resolve(doc.webkitExitFullscreen()).catch(() => {});
+        }
+      } catch {
+        // Ignore exit error
+      }
+      return;
+    }
+
+    if (theaterMode) {
+      setTheaterMode(false);
+      setFullscreenNotice(null);
+      return;
+    }
+
+    const nativeAllowed =
+      typeof document.fullscreenEnabled === 'boolean'
+        ? document.fullscreenEnabled
+        : doc.webkitFullscreenEnabled === true;
+
+    if (!nativeAllowed) {
+      activateTheaterFallback();
+      return;
+    }
+
+    try {
+      if (root.requestFullscreen) {
+        void root
+          .requestFullscreen()
+          .then(() => {
+            if (!getFullscreenElement()) {
+              activateTheaterFallback();
+            }
+          })
+          .catch(() => {
+            activateTheaterFallback();
+          });
+      } else if (root.webkitRequestFullscreen) {
+        void Promise.resolve(root.webkitRequestFullscreen())
+          .then(() => {
+            window.setTimeout(() => {
+              if (!getFullscreenElement()) {
+                activateTheaterFallback();
+              }
+            }, 120);
+          })
+          .catch(() => {
+            activateTheaterFallback();
+          });
+      } else {
+        activateTheaterFallback();
+      }
+    } catch {
+      activateTheaterFallback();
+    }
+  }, [activateTheaterFallback, theaterMode]);
+
+  return {
+    isFullscreen: nativeFullscreen || theaterMode,
+    isTheaterMode: theaterMode,
+    fullscreenNotice,
+    toggleFullscreen,
+  };
+}
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<StarXEngine | null>(null);
+  const isMobile = useIsMobileViewport();
+  const { isFullscreen, isTheaterMode, fullscreenNotice, toggleFullscreen } = useFullscreen();
 
   const [highScores, setHighScores] = useState<HighScoreEntry[]>(() => loadHighScores());
+  const [loadProgress, setLoadProgress] = useState<ArtLoadProgress>(() => getArtLoadProgress());
+  const [assetsReady, setAssetsReady] = useState<boolean>(() => isArtAssetsReady());
   const [hud, setHud] = useState<HudSnapshot>(() =>
     makeDefaultHud(loadHighScores()[0]?.score ?? 0)
   );
@@ -118,7 +307,10 @@ export default function App() {
   const onHudUpdateRef = useRef<(snap: HudSnapshot) => void>(() => {});
   const onRunEndRef = useRef<(sum: RunSummary) => void>(() => {});
   const onGamepadUiCommandRef = useRef<(cmd: GamepadUiCommand) => void>(() => {});
+  const onToggleFullscreenRef = useRef<() => void>(() => {});
   const lastUpgradesVersionRef = useRef<number>(-1);
+
+  onToggleFullscreenRef.current = toggleFullscreen;
 
   onHudUpdateRef.current = (snap: HudSnapshot) => {
     setHud(snap);
@@ -217,8 +409,35 @@ export default function App() {
     }
   };
 
-  // Mount canvas engine exactly once; never tear down on HUD updates
+  // Preload all 29 high-detail art assets before mounting the engine or showing the title screen
   useEffect(() => {
+    if (isArtAssetsReady()) {
+      setAssetsReady(true);
+      setLoadProgress(getArtLoadProgress());
+      return;
+    }
+
+    document.body.dataset.state = 'loading';
+    const unsubscribe = subscribeArtLoadProgress((progress) => {
+      setLoadProgress(progress);
+    });
+
+    let active = true;
+    void preloadAllArtAssets().then(() => {
+      if (active) {
+        setAssetsReady(true);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Mount canvas engine exactly once after all art assets finish preloading
+  useEffect(() => {
+    if (!assetsReady) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -264,6 +483,11 @@ export default function App() {
       ) {
         e.preventDefault();
       }
+      if (e.code === 'KeyF' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        onToggleFullscreenRef.current();
+        return;
+      }
       engine.handleKeyDown(e.code);
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -273,7 +497,17 @@ export default function App() {
       engine.clearInputs();
     };
     const onVisibilityChange = () => {
-      if (document.hidden) engine.clearInputs();
+      if (document.hidden) {
+        engine.clearInputs();
+      } else {
+        engine.unlockAudio(false);
+      }
+    };
+    const onPageShow = () => {
+      engine.unlockAudio(false);
+    };
+    const onUnlockGesture = () => {
+      engine.unlockAudio(true);
     };
     const onGamepadChange = () => {
       engine.syncGamepadConnection();
@@ -282,6 +516,11 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('mousedown', onUnlockGesture, { capture: true, passive: true });
+    window.addEventListener('mouseup', onUnlockGesture, { capture: true, passive: true });
+    window.addEventListener('touchend', onUnlockGesture, { capture: true, passive: true });
+    window.addEventListener('click', onUnlockGesture, { capture: true, passive: true });
+    window.addEventListener('pageshow', onPageShow);
     window.addEventListener('gamepadconnected', onGamepadChange);
     window.addEventListener('gamepaddisconnected', onGamepadChange);
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -291,13 +530,18 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('mousedown', onUnlockGesture, { capture: true });
+      window.removeEventListener('mouseup', onUnlockGesture, { capture: true });
+      window.removeEventListener('touchend', onUnlockGesture, { capture: true });
+      window.removeEventListener('click', onUnlockGesture, { capture: true });
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('gamepadconnected', onGamepadChange);
       window.removeEventListener('gamepaddisconnected', onGamepadChange);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       engine.destroy();
       engineRef.current = null;
     };
-  }, []);
+  }, [assetsReady]);
 
   const handleSelectDifficulty = useCallback((d: Difficulty) => {
     engineRef.current?.setDifficulty(d);
@@ -377,10 +621,20 @@ export default function App() {
     [highScores, runSummary]
   );
 
+  const showHud =
+    assetsReady &&
+    (hud.phase === 'playing' || hud.phase === 'paused' || hud.phase === 'continue');
+  const useStackedMobileHud = isMobile && showHud;
+
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#050814] flex items-center justify-center">
-      {/* Subtle 16-bit Arcade Flank Atmosphere on Widescreen Desktops (hidden on Title for clean negative space) */}
-      {hud.phase !== 'title' && (
+    <main
+      data-theater={isTheaterMode ? 'true' : 'false'}
+      className={`app-shell relative w-full overflow-hidden flex ${
+        isTheaterMode ? 'bg-black' : 'bg-[#050814]'
+      } ${useStackedMobileHud ? 'flex-col' : 'items-center justify-center'}`}
+    >
+      {/* Subtle 16-bit Arcade Flank Atmosphere on Widescreen Desktops (hidden on Title & Theater Mode) */}
+      {hud.phase !== 'title' && !isTheaterMode && (
         <div
           className="hidden lg:flex fixed left-5 top-1/2 -translate-y-1/2 flex-col gap-3 w-48 pointer-events-none select-none opacity-85"
           aria-hidden="true"
@@ -414,7 +668,7 @@ export default function App() {
         </div>
       )}
 
-      {hud.phase !== 'title' && (
+      {hud.phase !== 'title' && !isTheaterMode && (
         <div
           className="hidden lg:flex fixed right-5 top-1/2 -translate-y-1/2 flex-col gap-3 w-48 pointer-events-none select-none opacity-85"
           aria-hidden="true"
@@ -459,76 +713,125 @@ export default function App() {
               {hud.gamepadConnected ? 'START' : 'P / ESC'}
             </span>
           </div>
+          {!hud.gamepadConnected && (
+            <div className="flex justify-between text-slate-300">
+              <span>Fullscreen</span>
+              <span className="font-pixel text-[9px] text-cyan-300">F</span>
+            </div>
+          )}
           </div>
         </div>
       )}
 
-      {/* Isolated Crisp 3:4 16-Bit Arcade Playfield Canvas */}
-      <div className="relative h-full w-full flex items-center justify-center">
-        <canvas
-          ref={canvasRef}
-          width={PLAYFIELD_WIDTH}
-          height={PLAYFIELD_HEIGHT}
-          data-testid="game-canvas"
-          onPointerDown={(e) => {
-            if (e.button === 2) {
-              engineRef.current?.triggerEmp();
-              return;
-            }
-            if (!e.isPrimary) return;
-            try {
-              e.currentTarget.setPointerCapture(e.pointerId);
-            } catch {
-              // Synthetic or unsupported pointer capture
-            }
-            engineRef.current?.setPointerPosition(e.clientX, e.clientY, true, e.pointerType);
-          }}
-          onPointerMove={(e) => {
-            if (!e.isPrimary) return;
-            if (e.buttons > 0 || e.pointerType === 'touch') {
-              engineRef.current?.setPointerPosition(e.clientX, e.clientY, true, e.pointerType);
-            }
-          }}
-          onPointerUp={(e) => {
-            if (!e.isPrimary) return;
-            engineRef.current?.setPointerPosition(0, 0, false, e.pointerType);
-          }}
-          onPointerCancel={(e) => {
-            if (!e.isPrimary) return;
-            engineRef.current?.setPointerPosition(0, 0, false, e.pointerType);
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-          }}
-          className="h-full max-h-screen w-auto max-w-full aspect-[3/4] pixelated border-x-2 border-cyan-500/35 shadow-[0_0_60px_rgba(6,182,212,0.18)]"
+      {/* Mobile Non-Overlapping Top Header (keeps score & boss bar strictly above playfield) */}
+      {useStackedMobileHud ? (
+        <MobileHudHeader
+          hud={hud}
+          isFullscreen={isFullscreen}
+          onInsertCoin={handleInsertCoin}
+          onToggleMute={handleToggleMute}
+          onToggleMusicMute={handleToggleMusicMute}
+          onToggleFullscreen={toggleFullscreen}
+          onTogglePause={handleTogglePause}
+          onRestart={handleRestart}
         />
+      ) : null}
+
+      {/* Isolated Crisp 3:4 16-Bit Arcade Playfield Canvas */}
+      <div
+        className={`playfield-stage relative w-full flex items-center justify-center ${
+          useStackedMobileHud ? 'playfield-stage-mobile' : 'h-full'
+        }`}
+        onPointerDown={(e) => {
+          if (e.button === 2) {
+            engineRef.current?.triggerEmp();
+            return;
+          }
+          if (!e.isPrimary) return;
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Synthetic or unsupported pointer capture
+          }
+          engineRef.current?.setPointerPosition(e.clientX, e.clientY, true, e.pointerType);
+        }}
+        onPointerMove={(e) => {
+          if (!e.isPrimary) return;
+          if (e.buttons > 0 || e.pointerType === 'touch') {
+            engineRef.current?.setPointerPosition(e.clientX, e.clientY, true, e.pointerType);
+          }
+        }}
+        onPointerUp={(e) => {
+          if (!e.isPrimary) return;
+          engineRef.current?.setPointerPosition(0, 0, false, e.pointerType);
+        }}
+        onPointerCancel={(e) => {
+          if (!e.isPrimary) return;
+          engineRef.current?.setPointerPosition(0, 0, false, e.pointerType);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+        }}
+      >
+        <div
+          className={`playfield-frame relative ${
+            isTheaterMode
+              ? 'ring-0 shadow-none'
+              : 'ring-2 ring-cyan-500/35 shadow-[0_0_60px_rgba(6,182,212,0.18)]'
+          }`}
+        >
+          <canvas
+            ref={canvasRef}
+            width={PLAYFIELD_WIDTH}
+            height={PLAYFIELD_HEIGHT}
+            data-testid="game-canvas"
+            className="block w-full h-full pixelated"
+          />
+          {useStackedMobileHud ? <MobileStageOverlay hud={hud} /> : null}
+        </div>
       </div>
 
+      {/* Mobile Non-Overlapping Bottom Controls Dock */}
+      {useStackedMobileHud ? (
+        <MobileHudFooter
+          hud={hud}
+          onSelectWeapon={handleSelectWeapon}
+          onTriggerEmp={handleTriggerEmp}
+        />
+      ) : null}
+
+      {/* Preload Gate Overlay: keeps game hidden until every sprite & biome tile is ready */}
+      {!assetsReady && <LoadingScreen progress={loadProgress} />}
+
       {/* Phase Overlays */}
-      {hud.phase === 'title' && (
+      {assetsReady && hud.phase === 'title' && (
         <TitleScreen
           difficulty={hud.difficulty}
           highScore={highScores[0]?.score ?? 0}
           lives={hud.lives}
           maxLives={hud.maxLives}
           musicMuted={hud.musicMuted}
+          isFullscreen={isFullscreen}
           gamepadConnected={hud.gamepadConnected}
           onSelectDifficulty={handleSelectDifficulty}
           onStart={handleStart}
           onInsertCoin={handleInsertCoin}
           onOpenHighScores={() => setShowHighScores(true)}
           onToggleMusicMute={handleToggleMusicMute}
+          onToggleFullscreen={toggleFullscreen}
         />
       )}
 
-      {(hud.phase === 'playing' || hud.phase === 'paused' || hud.phase === 'continue') && (
+      {showHud && !isMobile && (
         <GameHud
           hud={hud}
+          isFullscreen={isFullscreen}
           onSelectWeapon={handleSelectWeapon}
           onTriggerEmp={handleTriggerEmp}
           onInsertCoin={handleInsertCoin}
           onToggleMute={handleToggleMute}
           onToggleMusicMute={handleToggleMusicMute}
+          onToggleFullscreen={toggleFullscreen}
           onTogglePause={handleTogglePause}
           onRestart={handleRestart}
         />
@@ -581,6 +884,21 @@ export default function App() {
           onClose={() => setShowHighScores(false)}
         />
       )}
+
+      {fullscreenNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="fullscreen-notice"
+          className="fixed bottom-12 sm:bottom-5 left-1/2 -translate-x-1/2 z-50 pointer-events-none max-w-[92vw] bg-[#080E22]/95 border-2 border-cyan-400/80 px-3 py-1.5 text-center shadow-[0_6px_24px_rgba(0,0,0,0.8)]"
+        >
+          <span className="font-pixel text-[8px] sm:text-[9px] text-cyan-200 tracking-wide">
+            {fullscreenNotice}
+          </span>
+        </div>
+      )}
+
+      <OfflineIndicator />
     </main>
   );
 }

@@ -549,26 +549,195 @@ export class ChiptuneAudio {
     return this.musicMuted;
   }
 
-  public unlock(): void {
+  private iosKickPlayed = false;
+  private htmlAudioKickPlayed = false;
+  private ctxCreatedAt = 0;
+
+  private isIosTouchDevice(): boolean {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const isAppleMobile = /iPad|iPhone|iPod/.test(ua);
+    const isIpadOs = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+    return isAppleMobile || isIpadOs;
+  }
+
+  private resetAudioTimers(): void {
+    this.nextStepTime = 0;
+    this.lastScrapTime = 0;
+    this.lastShootSfxTime = -1;
+    this.lastHitSfxTime = -1;
+    this.lastExplodeSmallTime = -1;
+    this.lastExplodeBigTime = -1;
+    this.lastScrapSfxTime = -1;
+    this.activeSfxVoices = 0;
+  }
+
+  private tearDownContext(): void {
+    const oldCtx = this.ctx;
+    this.ctx = null;
+    this.masterGain = null;
+    this.musicBus = null;
+    this.sfxBus = null;
+    this.echoSend = null;
+    this.noiseBuffer = null;
+    this.drumBuffers = null;
+    this.waves = null;
+    this.iosKickPlayed = false;
+    this.resetAudioTimers();
+    if (oldCtx && oldCtx.state !== 'closed' && typeof oldCtx.close === 'function') {
+      try {
+        void oldCtx.close().catch(() => {});
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+
+  public unlock(allowCreate = true): void {
     if (typeof window === 'undefined') return;
+    if (!allowCreate && !this.ctx) return;
+
+    // On iOS 16.4+ / 17+ / 26 Safari & Home Screen PWAs, switch audioSession from
+    // 'ambient' (silenced by the hardware silent switch) to 'playback' like a native game.
+    let audioSessionConfigured = false;
+    try {
+      const nav = window.navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession) {
+        if (nav.audioSession.type !== 'playback') {
+          nav.audioSession.type = 'playback';
+        }
+        audioSessionConfigured = nav.audioSession.type === 'playback';
+      }
+    } catch {
+      // Ignore if audioSession is unsupported or read-only
+    }
+
+    // Fallback strictly for iOS touch devices without navigator.audioSession:
+    // playing a one-shot 1-sample silent WAV inside a trusted gesture switches AVAudioSession to playback.
+    if (
+      allowCreate &&
+      this.isIosTouchDevice() &&
+      !audioSessionConfigured &&
+      !this.htmlAudioKickPlayed &&
+      typeof Audio !== 'undefined'
+    ) {
+      try {
+        const probe = new Audio(
+          'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA'
+        );
+        probe.setAttribute('playsinline', '');
+        probe.volume = 0.01;
+        const playPromise = probe.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              this.htmlAudioKickPlayed = true;
+            })
+            .catch(() => {});
+        } else {
+          this.htmlAudioKickPlayed = true;
+        }
+      } catch {
+        // Ignore if HTMLAudio playback is blocked
+      }
+    }
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    // Detect closed or frozen WebKit AudioContexts (state 'running'/'suspended' with currentTime stuck at 0)
+    if (this.ctx) {
+      const stalled =
+        allowCreate &&
+        this.ctx.currentTime === 0 &&
+        this.ctxCreatedAt > 0 &&
+        nowMs - this.ctxCreatedAt > 500;
+      if (this.ctx.state === 'closed' || stalled) {
+        this.tearDownContext();
+      }
+    }
+
     if (!this.ctx) {
+      if (!allowCreate) return;
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       try {
         this.ctx = new AudioCtx();
+        this.ctxCreatedAt = nowMs;
         this.setupAudioGraph(this.ctx);
       } catch {
         return;
       }
     }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+
+    const ctx = this.ctx;
+    const state = ctx.state as AudioContextState | 'interrupted';
+
+    if (state === 'running' && ctx.currentTime > 0 && this.iosKickPlayed) {
+      if (this.currentTrack && !this.paused && !this.musicMuted && this.schedulerId === null) {
+        this.startMusicLoop();
+      }
+      return;
+    }
+
+    // Handle both 'suspended' and iOS WebKit's 'interrupted' state after app-switching/locking
+    if (state !== 'running') {
+      ctx
+        .resume()
+        .then(() => {
+          this.onContextRunning();
+        })
+        .catch(() => {});
+    }
+
+    // Synchronous 1-sample silent buffer kick at the context's native sampleRate wakes Safari/WebKit hardware
+    if (allowCreate && (!this.iosKickPlayed || state !== 'running' || ctx.currentTime === 0)) {
+      try {
+        const silentBuf = ctx.createBuffer(1, 1, ctx.sampleRate || 44100);
+        const src = ctx.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(ctx.destination);
+        src.start(0);
+        if (ctx.state === 'running' && ctx.currentTime > 0) {
+          this.iosKickPlayed = true;
+        }
+      } catch {
+        // Ignore if context cannot start yet
+      }
+    }
+
+    if (ctx.state === 'running') {
+      this.onContextRunning();
+    }
+  }
+
+  private onContextRunning(): void {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    if (this.ctx.currentTime > 0) {
+      this.iosKickPlayed = true;
+    }
+    const now = this.ctx.currentTime;
+    if (this.masterGain) {
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(this.muted ? 0 : 0.34, now);
+    }
+    if (this.musicBus) {
+      this.musicBus.gain.cancelScheduledValues(now);
+      this.musicBus.gain.setValueAtTime(this.musicMuted ? 0 : 0.85, now);
+    }
+    this.syncEchoMix();
+    if (this.currentTrack && !this.paused && !this.musicMuted) {
+      if (this.schedulerId === null) {
+        this.startMusicLoop();
+      } else if (this.nextStepTime < now - 0.15) {
+        this.nextStepTime = now + 0.04;
+      }
     }
   }
 
   private setupAudioGraph(ctx: AudioContext): void {
+    this.resetAudioTimers();
     // Master arcade cabinet bus: warm low-shelf + gentle dynamics compressor
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -14;
@@ -638,6 +807,12 @@ export class ChiptuneAudio {
     }
     this.waves = buildWaveBank(ctx);
     this.drumBuffers = buildDrumBuffers(ctx);
+
+    ctx.onstatechange = () => {
+      if (this.ctx === ctx && ctx.state === 'running') {
+        this.onContextRunning();
+      }
+    };
   }
 
   private syncEchoMix(): void {

@@ -1,12 +1,15 @@
-// High-detail 16-bit pixel-art asset loader & offscreen preprocessor
-// Loads the GDD landmark & biome panels plus the STAR-X 7 hero starfighter sprite,
-// applies zero-seam smoothstep vertical feathering for scrolling backgrounds,
-// and offloads heavy chroma-key flood-fill / de-fringe pixel processing to a
-// transferable-buffer Web Worker + frame-budgeted staggered queue so stage loads
-// never hitch or drop frames on desktop or mobile.
+// High-detail 16-bit pixel-art asset preloader & offscreen processor.
+// Preloads all 29 biome tiles, hero starfighter loadouts, enemy ships, and boss sprites
+// up front behind the Loading Screen using a parallel Web Worker pool for chroma-key
+// extraction, then terminates the workers once all textures are baked into offscreen canvases.
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH } from './constants';
-import type { PlayerShipFrames } from './sprites';
-import type { BiomeId, WeaponId } from './types';
+import type { WeaponId } from './types';
+
+export interface PlayerShipFrames {
+  center: HTMLCanvasElement;
+  left: HTMLCanvasElement;
+  right: HTMLCanvasElement;
+}
 
 export interface FeatheredTile {
   feather: HTMLCanvasElement;
@@ -92,6 +95,15 @@ export interface LoadedArtAssets {
   totalCount: number;
 }
 
+export interface ArtLoadProgress {
+  loaded: number;
+  total: number;
+  percent: number;
+  label: string;
+  failed: number;
+  done: boolean;
+}
+
 export const TILE_FEATHER_PX = 84;
 export const JUNGLE_TILE_HEIGHT = 480;
 export const BIOME_TILE_HEIGHT = PLAYFIELD_HEIGHT; // 640
@@ -132,6 +144,9 @@ const ASSET_URLS = {
   enemyNaval: '/src/assets/images/enemy_naval_destroyer_1797695572604.jpg',
 } as const;
 
+export const TOTAL_ART_ASSET_COUNT =
+  ASSET_URLS.jungle.length + ASSET_URLS.sea.length + 23; // 29 total assets
+
 type ChromaKeyMode = 'hero' | 'magenta' | 'green';
 
 interface ChromaKeyResult {
@@ -143,57 +158,30 @@ interface ChromaKeyResult {
 }
 
 let cache: LoadedArtAssets | null = null;
-const startedBiomes = new Set<BiomeId>();
+let preloadPromise: Promise<LoadedArtAssets> | null = null;
+let currentProgress: ArtLoadProgress = {
+  loaded: 0,
+  total: TOTAL_ART_ASSET_COUNT,
+  percent: 0,
+  label: 'INITIALIZING HANGAR',
+  failed: 0,
+  done: false,
+};
+const progressListeners = new Set<(progress: ArtLoadProgress) => void>();
 
-// =========================================================================
-// FRAME-BUDGETED PREPROCESSING QUEUE (AT MOST 1 JOB PER ANIMATION FRAME)
-// =========================================================================
-
-const highPriorityQueue: Array<() => void> = [];
-const normalPriorityQueue: Array<() => void> = [];
-let queueScheduled = false;
-
-function scheduleQueueDrain(): void {
-  if (queueScheduled) return;
-  queueScheduled = true;
-
-  const runNext = () => {
-    queueScheduled = false;
-    const job = highPriorityQueue.shift() ?? normalPriorityQueue.shift();
-    if (job) {
-      try {
-        job();
-      } catch {
-        // Ignore individual preprocessing error and keep draining queue
-      }
+function emitProgress(next: ArtLoadProgress): void {
+  currentProgress = next;
+  for (const listener of progressListeners) {
+    try {
+      listener(next);
+    } catch {
+      // Ignore subscriber errors
     }
-    if (highPriorityQueue.length > 0 || normalPriorityQueue.length > 0) {
-      scheduleQueueDrain();
-    }
-  };
-
-  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-    if (typeof document !== 'undefined' && document.hidden) {
-      window.setTimeout(runNext, 16);
-    } else {
-      window.requestAnimationFrame(runNext);
-    }
-  } else {
-    setTimeout(runNext, 0);
   }
 }
 
-function enqueuePreprocess(task: () => void, priority: 'high' | 'normal' = 'normal'): void {
-  if (priority === 'high') {
-    highPriorityQueue.push(task);
-  } else {
-    normalPriorityQueue.push(task);
-  }
-  scheduleQueueDrain();
-}
-
 // =========================================================================
-// INLINE BLOB WEB WORKER FOR ZERO-STUTTER CHROMA-KEY PIXEL EXTRACTION
+// PARALLEL WEB WORKER POOL FOR FAST CHROMA-KEY PIXEL EXTRACTION AT BOOT
 // =========================================================================
 
 const CHROMA_WORKER_SOURCE = `
@@ -348,43 +336,76 @@ self.onmessage = function(e) {
 };
 `;
 
-let chromaWorker: Worker | null = null;
-let chromaWorkerFailed = false;
-let nextWorkerJobId = 1;
-const pendingWorkerJobs = new Map<number, (result: ChromaKeyResult) => void>();
+interface PendingWorkerJob {
+  resolve: (result: ChromaKeyResult) => void;
+  reject: () => void;
+}
 
-function getChromaWorker(): Worker | null {
-  if (chromaWorker) return chromaWorker;
-  if (chromaWorkerFailed) return null;
+let workerPool: Worker[] = [];
+let workerCursor = 0;
+let workerPoolFailed = false;
+let nextWorkerJobId = 1;
+const pendingWorkerJobs = new Map<number, PendingWorkerJob>();
+
+function getNextWorker(): Worker | null {
+  if (workerPoolFailed) return null;
   if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
-    chromaWorkerFailed = true;
+    workerPoolFailed = true;
     return null;
   }
-  try {
-    const blob = new Blob([CHROMA_WORKER_SOURCE], { type: 'application/javascript' });
-    const url = URL.createObjectURL(blob);
-    const worker = new Worker(url);
-    URL.revokeObjectURL(url);
-    worker.onmessage = (ev: MessageEvent<{ id: number } & ChromaKeyResult>) => {
-      const { id, buffer, minX, minY, maxX, maxY } = ev.data;
-      const resolve = pendingWorkerJobs.get(id);
-      if (resolve) {
-        pendingWorkerJobs.delete(id);
-        resolve({ buffer, minX, minY, maxX, maxY });
+
+  if (workerPool.length === 0) {
+    try {
+      const poolSize = Math.min(4, Math.max(2, (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 2) || 2));
+      const blob = new Blob([CHROMA_WORKER_SOURCE], { type: 'application/javascript' });
+      const url = URL.createObjectURL(blob);
+      try {
+        for (let i = 0; i < poolSize; i++) {
+          const worker = new Worker(url);
+          worker.onmessage = (ev: MessageEvent<{ id: number } & ChromaKeyResult>) => {
+            const { id, buffer, minX, minY, maxX, maxY } = ev.data;
+            const job = pendingWorkerJobs.get(id);
+            if (job) {
+              pendingWorkerJobs.delete(id);
+              job.resolve({ buffer, minX, minY, maxX, maxY });
+            }
+          };
+          worker.onerror = () => {
+            workerPoolFailed = true;
+            terminateWorkerPool();
+            for (const [, job] of pendingWorkerJobs) {
+              job.reject();
+            }
+            pendingWorkerJobs.clear();
+          };
+          workerPool.push(worker);
+        }
+      } finally {
+        URL.revokeObjectURL(url);
       }
-    };
-    worker.onerror = () => {
-      chromaWorkerFailed = true;
-      chromaWorker = null;
-      // Do not hang any pending jobs; callers only rely on progressive art upgrade
-      pendingWorkerJobs.clear();
-    };
-    chromaWorker = worker;
-    return worker;
-  } catch {
-    chromaWorkerFailed = true;
-    return null;
+    } catch {
+      workerPoolFailed = true;
+      terminateWorkerPool();
+      return null;
+    }
   }
+
+  if (workerPool.length === 0) return null;
+  const worker = workerPool[workerCursor % workerPool.length];
+  workerCursor++;
+  return worker;
+}
+
+function terminateWorkerPool(): void {
+  for (const w of workerPool) {
+    try {
+      w.terminate();
+    } catch {
+      // Ignore termination errors
+    }
+  }
+  workerPool = [];
+  workerCursor = 0;
 }
 
 function processChromaKeySync(
@@ -528,60 +549,61 @@ function processChromaKeySync(
   return { buffer: data.buffer, minX, minY, maxX, maxY };
 }
 
-function runChromaKeyAsync(
+function yieldTick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function runChromaKey(
   img: HTMLImageElement,
   workSize: number,
-  mode: ChromaKeyMode,
-  priority: 'high' | 'normal',
-  onDone: (workCanvas: HTMLCanvasElement, bounds: { minX: number; minY: number; maxX: number; maxY: number }) => void
-): void {
+  mode: ChromaKeyMode
+): Promise<{
+  workCanvas: HTMLCanvasElement;
+  bounds: { minX: number; minY: number; maxX: number; maxY: number };
+} | null> {
   const [workCanvas, wctx] = createOffscreen(workSize, workSize);
   wctx.imageSmoothingEnabled = true;
   wctx.imageSmoothingQuality = 'high';
   wctx.drawImage(img, 0, 0, workSize, workSize);
 
   const imgData = wctx.getImageData(0, 0, workSize, workSize);
-  const worker = getChromaWorker();
+  const worker = getNextWorker();
 
-  const finish = (res: ChromaKeyResult) => {
-    if (res.maxX <= res.minX || res.maxY <= res.minY) return;
-    enqueuePreprocess(() => {
-      const outData = new ImageData(new Uint8ClampedArray(res.buffer), workSize, workSize);
-      wctx.putImageData(outData, 0, 0);
-      onDone(workCanvas, {
-        minX: res.minX,
-        minY: res.minY,
-        maxX: res.maxX,
-        maxY: res.maxY,
-      });
-    }, priority);
-  };
-
+  let res: ChromaKeyResult | null = null;
   if (worker) {
-    const id = nextWorkerJobId++;
-    pendingWorkerJobs.set(id, finish);
     try {
-      worker.postMessage({ id, buffer: imgData.data.buffer, workSize, mode }, [imgData.data.buffer]);
-      return;
+      res = await new Promise<ChromaKeyResult>((resolve, reject) => {
+        const id = nextWorkerJobId++;
+        pendingWorkerJobs.set(id, { resolve, reject });
+        try {
+          worker.postMessage({ id, buffer: imgData.data.buffer, workSize, mode }, [imgData.data.buffer]);
+        } catch {
+          pendingWorkerJobs.delete(id);
+          workerPoolFailed = true;
+          reject();
+        }
+      });
     } catch {
-      pendingWorkerJobs.delete(id);
-      chromaWorkerFailed = true;
-      chromaWorker = null;
+      // Fall back to synchronous processing on a fresh buffer copy
+      const fallbackData = wctx.getImageData(0, 0, workSize, workSize);
+      res = processChromaKeySync(fallbackData.data.buffer, workSize, mode);
     }
+  } else {
+    res = processChromaKeySync(imgData.data.buffer, workSize, mode);
   }
 
-  // Fallback when Web Worker is unavailable
-  const syncRes = processChromaKeySync(imgData.data.buffer, workSize, mode);
-  if (syncRes.maxX > syncRes.minX && syncRes.maxY > syncRes.minY) {
-    const outData = new ImageData(new Uint8ClampedArray(syncRes.buffer), workSize, workSize);
-    wctx.putImageData(outData, 0, 0);
-    onDone(workCanvas, {
-      minX: syncRes.minX,
-      minY: syncRes.minY,
-      maxX: syncRes.maxX,
-      maxY: syncRes.maxY,
-    });
-  }
+  if (!res || res.maxX <= res.minX || res.maxY <= res.minY) return null;
+  const outData = new ImageData(new Uint8ClampedArray(res.buffer), workSize, workSize);
+  wctx.putImageData(outData, 0, 0);
+  return {
+    workCanvas,
+    bounds: {
+      minX: res.minX,
+      minY: res.minY,
+      maxX: res.maxX,
+      maxY: res.maxY,
+    },
+  };
 }
 
 function createOffscreen(
@@ -626,23 +648,19 @@ function buildFeatheredTile(
   const srcW = Math.max(1, img.naturalWidth - insetX * 2);
   const srcH = Math.max(1, img.naturalHeight - insetY * 2);
 
-  // Smooth downsample once into the 480px tile to avoid shimmering Moire aliasing
   fullCtx.imageSmoothingEnabled = true;
   fullCtx.imageSmoothingQuality = 'high';
   fullCtx.drawImage(img, insetX, insetY, srcW, srcH, 0, 0, targetW, targetH);
 
-  // Subtle dark arcade contrast glaze so bright neon bullets & golden scrap always read instantly
   if (glazeRgba) {
     fullCtx.fillStyle = glazeRgba;
     fullCtx.fillRect(0, 0, targetW, targetH);
   }
 
-  // 1. Opaque body slice (fast opaque blit, zero alpha compositing math per frame)
   const bodyH = Math.max(1, targetH - featherPx);
   const [body, bodyCtx] = createOffscreen(targetW, bodyH, true);
   bodyCtx.drawImage(fullCanvas, 0, featherPx, targetW, bodyH, 0, 0, targetW, bodyH);
 
-  // 2. Smoothstep-feathered top seam slice (only 84px tall!)
   const [feather, featherCtx] = createOffscreen(targetW, featherPx, false);
   featherCtx.drawImage(fullCanvas, 0, 0, targetW, featherPx, 0, 0, targetW, featherPx);
   if (featherPx > 0) {
@@ -677,7 +695,6 @@ function drawWeaponHardpoints(ctx: CanvasRenderingContext2D, weapon: WeaponId): 
   };
 
   if (weapon === 'plasma') {
-    // Heavy Twin Electric-Cyan Plasma Rail-Lance barrels flanking the nose!
     for (const lx of [15, 37]) {
       px2(lx, 5, 4, 20, '#070B19');
       px2(lx + 1, 6, 2, 18, '#94A3B8');
@@ -686,14 +703,12 @@ function drawWeaponHardpoints(ctx: CanvasRenderingContext2D, weapon: WeaponId): 
       px2(lx + 1, 3, 2, 3, '#FFFFFF');
     }
   } else if (weapon === 'wave') {
-    // Neon-Magenta Sonic Helix Emitter Prongs mounted on forward wing shoulders
     for (const wx of [16, 36]) {
       px2(wx, 10, 4, 12, '#090717');
       px2(wx + 1, 11, 2, 10, '#C026D3');
       px2(wx + 1, 10, 2, 4, '#F5D0FE');
     }
   } else if (weapon === 'missiles') {
-    // Twin Lime-Green Homing Micro-Missile Pods on mid-wing pylons
     for (const mx of [10, 40]) {
       px2(mx, 25, 6, 12, '#0A160B');
       px2(mx + 1, 26, 4, 10, '#475569');
@@ -701,7 +716,6 @@ function drawWeaponHardpoints(ctx: CanvasRenderingContext2D, weapon: WeaponId): 
       px2(mx + 2, 25, 2, 2, '#ECFCCB');
     }
   } else {
-    // Spread Vulcan — Twin golden rotary barrels flanking the cockpit nose
     for (const vx of [19, 34]) {
       px2(vx, 12, 3, 9, '#090D1C');
       px2(vx + 1, 13, 2, 7, '#D97706');
@@ -758,61 +772,6 @@ function hardenDownsampledSprite(
   return out;
 }
 
-/**
- * Extracts the isolated top-down 16-bit STAR-X 7 hero starfighter off-thread
- * via our Web Worker, then builds all 4 weapon-hardpoint loadouts and bank frames.
- */
-function extractHeroShipFramesAsync(
-  img: HTMLImageElement,
-  onReady: (frames: Record<WeaponId, PlayerShipFrames>) => void
-): void {
-  runChromaKeyAsync(img, 256, 'hero', 'high', (workCanvas, bounds) => {
-    const spriteW = 56;
-    const spriteH = 60;
-    const baseCenter = hardenDownsampledSprite(workCanvas, bounds, spriteW, spriteH, 2);
-
-    const buildWeaponVariant = (weapon: WeaponId): PlayerShipFrames => {
-      const [center, ctx] = createOffscreen(spriteW, spriteH);
-      drawWeaponHardpoints(ctx, weapon);
-      ctx.drawImage(baseCenter, 0, 0);
-      if (weapon === 'plasma') {
-        ctx.fillStyle = '#22D3EE';
-        ctx.fillRect(15, 3, 4, 5);
-        ctx.fillRect(37, 3, 4, 5);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(16, 3, 2, 3);
-        ctx.fillRect(38, 3, 2, 3);
-      } else if (weapon === 'wave') {
-        ctx.fillStyle = '#E879F9';
-        ctx.fillRect(16, 10, 4, 4);
-        ctx.fillRect(36, 10, 4, 4);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(17, 10, 2, 2);
-        ctx.fillRect(37, 10, 2, 2);
-      } else if (weapon === 'missiles') {
-        ctx.fillStyle = '#84CC16';
-        ctx.fillRect(11, 26, 4, 4);
-        ctx.fillRect(41, 26, 4, 4);
-        ctx.fillStyle = '#ECFCCB';
-        ctx.fillRect(12, 26, 2, 2);
-        ctx.fillRect(42, 26, 2, 2);
-      }
-      return {
-        center,
-        left: makeBankedFrame(center, -1),
-        right: makeBankedFrame(center, 1),
-      };
-    };
-
-    onReady({
-      vulcan: buildWeaponVariant('vulcan'),
-      plasma: buildWeaponVariant('plasma'),
-      wave: buildWeaponVariant('wave'),
-      missiles: buildWeaponVariant('missiles'),
-    });
-  });
-}
-
 function buildWhiteSilhouette(src: HTMLCanvasElement): HTMLCanvasElement {
   const [c, ctx] = createOffscreen(src.width, src.height);
   ctx.drawImage(src, 0, 0);
@@ -823,373 +782,180 @@ function buildWhiteSilhouette(src: HTMLCanvasElement): HTMLCanvasElement {
   return c;
 }
 
-/**
- * Extracts an isolated 16-bit boss sprite off-thread from a solid #FF00FF magenta
- * or #00FF00 green chroma-key background via Web Worker + staggered finalize.
- */
-function extractChromaKeySpriteAsync(
+async function extractHeroShipFrames(
+  img: HTMLImageElement
+): Promise<Record<WeaponId, PlayerShipFrames> | null> {
+  const extracted = await runChromaKey(img, 256, 'hero');
+  if (!extracted) return null;
+
+  const spriteW = 56;
+  const spriteH = 60;
+  const baseCenter = hardenDownsampledSprite(
+    extracted.workCanvas,
+    extracted.bounds,
+    spriteW,
+    spriteH,
+    2
+  );
+
+  const buildWeaponVariant = (weapon: WeaponId): PlayerShipFrames => {
+    const [center, ctx] = createOffscreen(spriteW, spriteH);
+    drawWeaponHardpoints(ctx, weapon);
+    ctx.drawImage(baseCenter, 0, 0);
+    if (weapon === 'plasma') {
+      ctx.fillStyle = '#22D3EE';
+      ctx.fillRect(15, 3, 4, 5);
+      ctx.fillRect(37, 3, 4, 5);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(16, 3, 2, 3);
+      ctx.fillRect(38, 3, 2, 3);
+    } else if (weapon === 'wave') {
+      ctx.fillStyle = '#E879F9';
+      ctx.fillRect(16, 10, 4, 4);
+      ctx.fillRect(36, 10, 4, 4);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(17, 10, 2, 2);
+      ctx.fillRect(37, 10, 2, 2);
+    } else if (weapon === 'missiles') {
+      ctx.fillStyle = '#84CC16';
+      ctx.fillRect(11, 26, 4, 4);
+      ctx.fillRect(41, 26, 4, 4);
+      ctx.fillStyle = '#ECFCCB';
+      ctx.fillRect(12, 26, 2, 2);
+      ctx.fillRect(42, 26, 2, 2);
+    }
+    return {
+      center,
+      left: makeBankedFrame(center, -1),
+      right: makeBankedFrame(center, 1),
+    };
+  };
+
+  return {
+    vulcan: buildWeaponVariant('vulcan'),
+    plasma: buildWeaponVariant('plasma'),
+    wave: buildWeaponVariant('wave'),
+    missiles: buildWeaponVariant('missiles'),
+  };
+}
+
+async function extractChromaKeySprite(
   img: HTMLImageElement,
   workSize: number,
   spriteW: number,
   spriteH: number,
   padPx: number,
-  keyMode: 'magenta' | 'green',
-  onReady: (sprite: HTMLCanvasElement) => void
-): void {
-  runChromaKeyAsync(img, workSize, keyMode, 'normal', (workCanvas, bounds) => {
-    onReady(hardenDownsampledSprite(workCanvas, bounds, spriteW, spriteH, padPx));
-  });
+  keyMode: 'magenta' | 'green'
+): Promise<HTMLCanvasElement | null> {
+  const extracted = await runChromaKey(img, workSize, keyMode);
+  if (!extracted) return null;
+  return hardenDownsampledSprite(extracted.workCanvas, extracted.bounds, spriteW, spriteH, padPx);
 }
 
-/**
- * Slices the extracted Ironclad Bastion dreadnought into seamless modular pieces:
- * central battleship hull + independent destructible Left/Right swept gun-wings
- * + battle-charred broken wing-root stubs + white silhouette hit-flash layers.
- */
-function extractBastionBossArtAsync(
-  img: HTMLImageElement,
-  onReady: (bastion: BastionArtSet) => void
-): void {
+async function extractBastionBossArt(img: HTMLImageElement): Promise<BastionArtSet | null> {
   const width = 244;
   const height = 214;
-  extractChromaKeySpriteAsync(img, 512, width, height, 3, 'magenta', (full) => {
-    const leftCutX = Math.round(width * 0.305);
-    const rightCutX = Math.round(width * 0.695);
-    const wingCutY = Math.round(height * 0.565);
+  const full = await extractChromaKeySprite(img, 512, width, height, 3, 'magenta');
+  if (!full) return null;
 
-    const [hull, hctx] = createOffscreen(width, height);
-    const [leftWing, lctx] = createOffscreen(width, height);
-    const [rightWing, rctx] = createOffscreen(width, height);
+  const leftCutX = Math.round(width * 0.305);
+  const rightCutX = Math.round(width * 0.695);
+  const wingCutY = Math.round(height * 0.565);
 
-    hctx.drawImage(full, 0, 0);
-    hctx.clearRect(0, 0, leftCutX, wingCutY);
-    hctx.clearRect(rightCutX, 0, width - rightCutX, wingCutY);
+  const [hull, hctx] = createOffscreen(width, height);
+  const [leftWing, lctx] = createOffscreen(width, height);
+  const [rightWing, rctx] = createOffscreen(width, height);
 
-    lctx.drawImage(full, 0, 0, leftCutX, wingCutY, 0, 0, leftCutX, wingCutY);
-    rctx.drawImage(
-      full,
-      rightCutX,
-      0,
-      width - rightCutX,
-      wingCutY,
-      rightCutX,
-      0,
-      width - rightCutX,
-      wingCutY
-    );
+  hctx.drawImage(full, 0, 0);
+  hctx.clearRect(0, 0, leftCutX, wingCutY);
+  hctx.clearRect(rightCutX, 0, width - rightCutX, wingCutY);
 
-    const buildRuinedStub = (side: 'left' | 'right'): HTMLCanvasElement => {
-      const [stub, sctx] = createOffscreen(width, height);
-      const stubW = 16;
-      const sx = side === 'left' ? leftCutX - stubW : rightCutX;
-      sctx.drawImage(side === 'left' ? leftWing : rightWing, sx, 0, stubW, wingCutY, sx, 0, stubW, wingCutY);
+  lctx.drawImage(full, 0, 0, leftCutX, wingCutY, 0, 0, leftCutX, wingCutY);
+  rctx.drawImage(
+    full,
+    rightCutX,
+    0,
+    width - rightCutX,
+    wingCutY,
+    rightCutX,
+    0,
+    width - rightCutX,
+    wingCutY
+  );
 
-      const sData = sctx.getImageData(0, 0, width, height);
-      const d = sData.data;
-      for (let y = 0; y < wingCutY; y++) {
-        const jag = ((y * 7) % 11) + ((y * 3) % 5);
-        for (let x = sx; x < sx + stubW; x++) {
-          const idx = (y * width + x) * 4;
-          if (d[idx + 3] === 0) continue;
-          const distFromHull = side === 'left' ? leftCutX - x : x - rightCutX;
-          const tearLimit = 6 + (jag % 9);
-          if (distFromHull > tearLimit) {
-            d[idx + 3] = 0;
-          } else if (distFromHull >= tearLimit - 2) {
-            d[idx] = 234;
-            d[idx + 1] = 88;
-            d[idx + 2] = 12;
-          } else {
-            d[idx] = Math.round(d[idx] * 0.38);
-            d[idx + 1] = Math.round(d[idx + 1] * 0.36);
-            d[idx + 2] = Math.round(d[idx + 2] * 0.42);
-          }
+  const buildRuinedStub = (side: 'left' | 'right'): HTMLCanvasElement => {
+    const [stub, sctx] = createOffscreen(width, height);
+    const stubW = 16;
+    const sx = side === 'left' ? leftCutX - stubW : rightCutX;
+    sctx.drawImage(side === 'left' ? leftWing : rightWing, sx, 0, stubW, wingCutY, sx, 0, stubW, wingCutY);
+
+    const sData = sctx.getImageData(0, 0, width, height);
+    const d = sData.data;
+    for (let y = 0; y < wingCutY; y++) {
+      const jag = ((y * 7) % 11) + ((y * 3) % 5);
+      for (let x = sx; x < sx + stubW; x++) {
+        const idx = (y * width + x) * 4;
+        if (d[idx + 3] === 0) continue;
+        const distFromHull = side === 'left' ? leftCutX - x : x - rightCutX;
+        const tearLimit = 6 + (jag % 9);
+        if (distFromHull > tearLimit) {
+          d[idx + 3] = 0;
+        } else if (distFromHull >= tearLimit - 2) {
+          d[idx] = 234;
+          d[idx + 1] = 88;
+          d[idx + 2] = 12;
+        } else {
+          d[idx] = Math.round(d[idx] * 0.38);
+          d[idx + 1] = Math.round(d[idx + 1] * 0.36);
+          d[idx + 2] = Math.round(d[idx + 2] * 0.42);
         }
       }
-      sctx.putImageData(sData, 0, 0);
-      return stub;
-    };
+    }
+    sctx.putImageData(sData, 0, 0);
+    return stub;
+  };
 
-    onReady({
-      hull,
-      hullHitFlash: buildWhiteSilhouette(hull),
-      leftWing,
-      leftWingHitFlash: buildWhiteSilhouette(leftWing),
-      leftWingRuined: buildRuinedStub('left'),
-      rightWing,
-      rightWingHitFlash: buildWhiteSilhouette(rightWing),
-      rightWingRuined: buildRuinedStub('right'),
-      width,
-      height,
-    });
+  return {
+    hull,
+    hullHitFlash: buildWhiteSilhouette(hull),
+    leftWing,
+    leftWingHitFlash: buildWhiteSilhouette(leftWing),
+    leftWingRuined: buildRuinedStub('left'),
+    rightWing,
+    rightWingHitFlash: buildWhiteSilhouette(rightWing),
+    rightWingRuined: buildRuinedStub('right'),
+    width,
+    height,
+  };
+}
+
+function loadImageElement(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok && img.naturalWidth > 0 && img.naturalHeight > 0 ? img : null);
+    };
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(
+          () => finish(true),
+          () => finish(true)
+        );
+      } else {
+        finish(true);
+      }
+    };
+    img.onerror = () => finish(false);
+    img.src = url;
   });
 }
 
-function loadImageAsset(
-  url: string,
-  onReady: (img: HTMLImageElement) => void,
-  priority: 'high' | 'normal' = 'normal'
-): void {
-  const img = new Image();
-  img.decoding = 'async';
-  let dispatched = false;
-  const finishLoad = () => {
-    if (dispatched) return;
-    dispatched = true;
-    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-      enqueuePreprocess(() => onReady(img), priority);
-    }
-  };
-  img.onload = () => {
-    // Decode JPEG off the main thread before ever touching a 2D canvas
-    if (typeof img.decode === 'function') {
-      img.decode().then(finishLoad, finishLoad);
-    } else {
-      finishLoad();
-    }
-  };
-  img.onerror = () => {
-    // Gracefully stay on procedural fallback if an asset fails to load
-  };
-  img.src = url;
-}
-
-/**
- * Loads only the requested biome's artwork tiles once (idempotent) via off-thread decode,
- * Web Worker chroma-key extraction, and 1-job-per-frame staggering so stage loads
- * never cause noticeable stutters during gameplay.
- */
-export function preloadBiomeAssets(biome: BiomeId): void {
-  const state = getArtAssets();
-  if (typeof window === 'undefined' || typeof Image === 'undefined') return;
-  if (startedBiomes.has(biome)) return;
-  startedBiomes.add(biome);
-
-  if (biome === 'jungle') {
-    loadImageAsset(
-      ASSET_URLS.jungleFiller,
-      (img) => {
-        state.jungleFiller = buildFeatheredTile(
-          img,
-          PLAYFIELD_WIDTH,
-          JUNGLE_TILE_HEIGHT,
-          0.015,
-          TILE_FEATHER_PX,
-          'rgba(4, 16, 12, 0.14)'
-        );
-        state.loadedCount++;
-      },
-      'high'
-    );
-
-    ASSET_URLS.jungle.forEach((url, index) => {
-      loadImageAsset(url, (img) => {
-        state.jungleTiles[index] = buildFeatheredTile(
-          img,
-          PLAYFIELD_WIDTH,
-          JUNGLE_TILE_HEIGHT,
-          0.015,
-          TILE_FEATHER_PX,
-          'rgba(4, 16, 12, 0.14)'
-        );
-        state.loadedCount++;
-      });
-    });
-
-    loadImageAsset(ASSET_URLS.bastionBoss, (img) => {
-      extractBastionBossArtAsync(img, (bastion) => {
-        state.bastionBoss = bastion;
-        state.loadedCount++;
-      });
-    });
-  } else if (biome === 'sea') {
-    loadImageAsset(
-      ASSET_URLS.seaFiller,
-      (img) => {
-        state.seaFiller = buildFeatheredTile(
-          img,
-          PLAYFIELD_WIDTH,
-          BIOME_TILE_HEIGHT,
-          0.018,
-          TILE_FEATHER_PX,
-          'rgba(4, 14, 34, 0.12)'
-        );
-        state.loadedCount++;
-      },
-      'high'
-    );
-
-    ASSET_URLS.sea.forEach((url, index) => {
-      loadImageAsset(url, (img) => {
-        state.seaTiles[index] = buildFeatheredTile(
-          img,
-          PLAYFIELD_WIDTH,
-          BIOME_TILE_HEIGHT,
-          0.025,
-          TILE_FEATHER_PX,
-          'rgba(4, 14, 34, 0.12)'
-        );
-        state.loadedCount++;
-      });
-    });
-
-    loadImageAsset(ASSET_URLS.castorBoss, (img) => {
-      extractChromaKeySpriteAsync(img, 384, 104, 106, 2, 'magenta', (castor) => {
-        state.twinsBoss.castor = castor;
-        state.twinsBoss.castorHitFlash = buildWhiteSilhouette(castor);
-        state.loadedCount++;
-      });
-    });
-
-    loadImageAsset(ASSET_URLS.polluxBoss, (img) => {
-      extractChromaKeySpriteAsync(img, 384, 104, 106, 2, 'magenta', (pollux) => {
-        state.twinsBoss.pollux = pollux;
-        state.twinsBoss.polluxHitFlash = buildWhiteSilhouette(pollux);
-        state.loadedCount++;
-      });
-    });
-
-    loadImageAsset(ASSET_URLS.enemyNaval, (img) => {
-      extractChromaKeySpriteAsync(img, 320, 52, 76, 2, 'magenta', (naval) => {
-        state.enemies.navalShip.sprite = naval;
-        state.enemies.navalShip.hitFlash = buildWhiteSilhouette(naval);
-        state.loadedCount++;
-      });
-    });
-  } else if (biome === 'asteroid') {
-    loadImageAsset(
-      ASSET_URLS.asteroidFiller,
-      (img) => {
-        state.asteroidFiller = buildFeatheredTile(
-          img,
-          PLAYFIELD_WIDTH,
-          BIOME_TILE_HEIGHT,
-          0.018,
-          TILE_FEATHER_PX,
-          'rgba(6, 4, 16, 0.10)'
-        );
-        state.loadedCount++;
-      },
-      'high'
-    );
-
-    loadImageAsset(ASSET_URLS.asteroid, (img) => {
-      state.asteroidTile = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(6, 4, 16, 0.10)'
-      );
-      state.loadedCount++;
-    });
-
-    loadImageAsset(ASSET_URLS.drillerHead, (img) => {
-      extractChromaKeySpriteAsync(img, 384, 112, 112, 2, 'magenta', (head) => {
-        state.drillerBoss.head = head;
-        state.drillerBoss.headHitFlash = buildWhiteSilhouette(head);
-        state.loadedCount++;
-      });
-    });
-
-    loadImageAsset(ASSET_URLS.drillerSegment, (img) => {
-      extractChromaKeySpriteAsync(img, 320, 76, 84, 2, 'magenta', (seg) => {
-        state.drillerBoss.segment = seg;
-        state.drillerBoss.segmentHitFlash = buildWhiteSilhouette(seg);
-        state.loadedCount++;
-      });
-    });
-  } else if (biome === 'nebula') {
-    loadImageAsset(
-      ASSET_URLS.nebulaFiller,
-      (img) => {
-        state.nebulaFiller = buildFeatheredTile(
-          img,
-          PLAYFIELD_WIDTH,
-          BIOME_TILE_HEIGHT,
-          0.018,
-          TILE_FEATHER_PX,
-          'rgba(6, 6, 20, 0.12)'
-        );
-        state.loadedCount++;
-      },
-      'high'
-    );
-
-    loadImageAsset(ASSET_URLS.nebula, (img) => {
-      state.nebulaTile = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(6, 6, 20, 0.12)'
-      );
-      state.loadedCount++;
-    });
-
-    loadImageAsset(ASSET_URLS.aegisCore, (img) => {
-      extractChromaKeySpriteAsync(img, 448, 156, 156, 2, 'green', (core) => {
-        state.aegis9Boss.core = core;
-        state.aegis9Boss.coreHitFlash = buildWhiteSilhouette(core);
-        state.loadedCount++;
-      });
-    });
-
-    loadImageAsset(ASSET_URLS.aegisPrism, (img) => {
-      extractChromaKeySpriteAsync(img, 256, 46, 60, 2, 'green', (prism) => {
-        state.aegis9Boss.prism = prism;
-        state.aegis9Boss.prismHitFlash = buildWhiteSilhouette(prism);
-        state.loadedCount++;
-      });
-    });
-  } else if (biome === 'armada') {
-    loadImageAsset(
-      ASSET_URLS.armadaFiller,
-      (img) => {
-        state.armadaFiller = buildFeatheredTile(
-          img,
-          PLAYFIELD_WIDTH,
-          BIOME_TILE_HEIGHT,
-          0.018,
-          TILE_FEATHER_PX,
-          'rgba(8, 4, 18, 0.10)'
-        );
-        state.loadedCount++;
-      },
-      'high'
-    );
-
-    loadImageAsset(ASSET_URLS.armada, (img) => {
-      state.armadaTile = buildFeatheredTile(
-        img,
-        PLAYFIELD_WIDTH,
-        BIOME_TILE_HEIGHT,
-        0.018,
-        TILE_FEATHER_PX,
-        'rgba(8, 4, 18, 0.10)'
-      );
-      state.loadedCount++;
-    });
-
-    loadImageAsset(ASSET_URLS.vesperaQueen, (img) => {
-      extractChromaKeySpriteAsync(img, 512, 184, 184, 3, 'green', (queen) => {
-        state.vesperaBoss.queen = queen;
-        state.vesperaBoss.queenHitFlash = buildWhiteSilhouette(queen);
-        state.loadedCount++;
-      });
-    });
-  }
-}
-
-export function getArtAssets(): LoadedArtAssets {
-  if (cache) return cache;
-
-  const totalCount =
-    ASSET_URLS.jungle.length + ASSET_URLS.sea.length + 23; // 5 fillers + 3 space landmarks + heroShip + 8 boss sprites + 6 enemy ship sprites
-
-  cache = {
+function createEmptyCache(): LoadedArtAssets {
+  return {
     jungleTiles: ASSET_URLS.jungle.map(() => null),
     jungleFiller: null,
     seaTiles: ASSET_URLS.sea.map(() => null),
@@ -1233,54 +999,363 @@ export function getArtAssets(): LoadedArtAssets {
       queenHitFlash: null,
     },
     loadedCount: 0,
-    totalCount,
+    totalCount: TOTAL_ART_ASSET_COUNT,
   };
+}
+
+export function getArtAssets(): LoadedArtAssets {
+  if (!cache) {
+    cache = createEmptyCache();
+  }
+  return cache;
+}
+
+export function isArtAssetsReady(): boolean {
+  return currentProgress.done;
+}
+
+export function getArtLoadProgress(): ArtLoadProgress {
+  return currentProgress;
+}
+
+export function subscribeArtLoadProgress(
+  listener: (progress: ArtLoadProgress) => void
+): () => void {
+  progressListeners.add(listener);
+  listener(currentProgress);
+  return () => {
+    progressListeners.delete(listener);
+  };
+}
+
+/**
+ * Preloads and preprocesses ALL 29 high-detail art assets (hero starfighter,
+ * all 5 biome tilesets, all 6 enemy ship sprites, and all 5 bosses) in parallel
+ * before the title screen or gameplay starts so zero low-res fallbacks ever appear.
+ */
+export function preloadAllArtAssets(
+  onProgress?: (progress: ArtLoadProgress) => void
+): Promise<LoadedArtAssets> {
+  if (onProgress) {
+    progressListeners.add(onProgress);
+    onProgress(currentProgress);
+  }
+
+  if (preloadPromise) {
+    return preloadPromise;
+  }
+
+  const state = getArtAssets();
 
   if (typeof window === 'undefined' || typeof Image === 'undefined') {
-    return cache;
+    emitProgress({
+      loaded: TOTAL_ART_ASSET_COUNT,
+      total: TOTAL_ART_ASSET_COUNT,
+      percent: 100,
+      label: 'READY',
+      failed: 0,
+      done: true,
+    });
+    preloadPromise = Promise.resolve(state);
+    return preloadPromise;
   }
 
-  const state = cache;
+  let settledCount = 0;
+  let failedCount = 0;
 
-  // Immediately prioritize Hero Starfighter + Stage 1 (Emerald Jungle);
-  // Stages 2-5 preload cleanly on demand or in the Scrap Hangar between stages!
-  loadImageAsset(
-    ASSET_URLS.heroShip,
-    (img) => {
-      extractHeroShipFramesAsync(img, (frames) => {
-        state.heroByWeapon = frames;
-        state.loadedCount++;
-      });
-    },
-    'high'
-  );
-  preloadBiomeAssets('jungle');
+  const markAssetDone = (label: string, ok: boolean) => {
+    settledCount++;
+    if (ok) {
+      state.loadedCount++;
+    } else {
+      failedCount++;
+    }
+    const percent = Math.min(100, Math.round((settledCount / TOTAL_ART_ASSET_COUNT) * 100));
+    emitProgress({
+      loaded: settledCount,
+      total: TOTAL_ART_ASSET_COUNT,
+      percent,
+      label,
+      failed: failedCount,
+      done: settledCount >= TOTAL_ART_ASSET_COUNT,
+    });
+  };
 
-  // High-detail 16-bit enemy starfighters extracted asynchronously via Web Worker
-  const enemyConfigs: Array<{
-    key: Exclude<EnemyArtKey, 'navalShip'>;
-    url: string;
-    workSize: number;
-    w: number;
-    h: number;
-    mode: 'green' | 'magenta';
-  }> = [
-    { key: 'scout', url: ASSET_URLS.enemyScout, workSize: 256, w: 42, h: 38, mode: 'green' },
-    { key: 'viper', url: ASSET_URLS.enemyViper, workSize: 256, w: 44, h: 40, mode: 'green' },
-    { key: 'gunship', url: ASSET_URLS.enemyGunship, workSize: 320, w: 56, h: 52, mode: 'green' },
-    { key: 'escort', url: ASSET_URLS.enemyEscort, workSize: 320, w: 48, h: 56, mode: 'magenta' },
-    { key: 'freighter', url: ASSET_URLS.enemyFreighter, workSize: 320, w: 48, h: 60, mode: 'magenta' },
+  const runAssetTask = async (
+    url: string,
+    label: string,
+    process: (img: HTMLImageElement) => Promise<boolean> | boolean
+  ): Promise<void> => {
+    try {
+      const img = await loadImageElement(url);
+      if (!img) {
+        markAssetDone(label, false);
+        return;
+      }
+      const ok = await process(img);
+      markAssetDone(label, ok);
+    } catch {
+      markAssetDone(label, false);
+    }
+  };
+
+  const tasks: Array<Promise<void>> = [
+    // 1. Hero Starfighter (all 4 weapon loadouts + bank frames)
+    runAssetTask(ASSET_URLS.heroShip, 'STAR-X 7 FIGHTER', async (img) => {
+      const frames = await extractHeroShipFrames(img);
+      if (!frames) return false;
+      state.heroByWeapon = frames;
+      return true;
+    }),
+
+    // 2. Stage 1 — Emerald Jungle
+    runAssetTask(ASSET_URLS.jungleFiller, 'EMERALD JUNGLE', async (img) => {
+      await yieldTick();
+      state.jungleFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        JUNGLE_TILE_HEIGHT,
+        0.015,
+        TILE_FEATHER_PX,
+        'rgba(4, 16, 12, 0.14)'
+      );
+      return true;
+    }),
+    ...ASSET_URLS.jungle.map((url, index) =>
+      runAssetTask(url, 'EMERALD JUNGLE', async (img) => {
+        await yieldTick();
+        state.jungleTiles[index] = buildFeatheredTile(
+          img,
+          PLAYFIELD_WIDTH,
+          JUNGLE_TILE_HEIGHT,
+          0.015,
+          TILE_FEATHER_PX,
+          'rgba(4, 16, 12, 0.14)'
+        );
+        return true;
+      })
+    ),
+
+    // 3. Stage 2 — Azure Archipelago
+    runAssetTask(ASSET_URLS.seaFiller, 'AZURE ARCHIPELAGO', async (img) => {
+      await yieldTick();
+      state.seaFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(4, 14, 34, 0.12)'
+      );
+      return true;
+    }),
+    ...ASSET_URLS.sea.map((url, index) =>
+      runAssetTask(url, 'AZURE ARCHIPELAGO', async (img) => {
+        await yieldTick();
+        state.seaTiles[index] = buildFeatheredTile(
+          img,
+          PLAYFIELD_WIDTH,
+          BIOME_TILE_HEIGHT,
+          0.025,
+          TILE_FEATHER_PX,
+          'rgba(4, 14, 34, 0.12)'
+        );
+        return true;
+      })
+    ),
+
+    // 4. Stage 3 — Orbital Asteroid Belt
+    runAssetTask(ASSET_URLS.asteroidFiller, 'ASTEROID BELT', async (img) => {
+      await yieldTick();
+      state.asteroidFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(6, 4, 16, 0.10)'
+      );
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.asteroid, 'ASTEROID BELT', async (img) => {
+      await yieldTick();
+      state.asteroidTile = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(6, 4, 16, 0.10)'
+      );
+      return true;
+    }),
+
+    // 5. Stage 4 — Prism Nebula
+    runAssetTask(ASSET_URLS.nebulaFiller, 'PRISM NEBULA', async (img) => {
+      await yieldTick();
+      state.nebulaFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(6, 6, 20, 0.12)'
+      );
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.nebula, 'PRISM NEBULA', async (img) => {
+      await yieldTick();
+      state.nebulaTile = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(6, 6, 20, 0.12)'
+      );
+      return true;
+    }),
+
+    // 6. Stage 5 — Armada Heart
+    runAssetTask(ASSET_URLS.armadaFiller, 'ARMADA HEART', async (img) => {
+      await yieldTick();
+      state.armadaFiller = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(8, 4, 18, 0.10)'
+      );
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.armada, 'ARMADA HEART', async (img) => {
+      await yieldTick();
+      state.armadaTile = buildFeatheredTile(
+        img,
+        PLAYFIELD_WIDTH,
+        BIOME_TILE_HEIGHT,
+        0.018,
+        TILE_FEATHER_PX,
+        'rgba(8, 4, 18, 0.10)'
+      );
+      return true;
+    }),
+
+    // 7. All 6 High-Detail Enemy Ship Sprites
+    runAssetTask(ASSET_URLS.enemyScout, 'ENEMY SQUADRONS', async (img) => {
+      const sprite = await extractChromaKeySprite(img, 256, 42, 38, 2, 'green');
+      if (!sprite) return false;
+      state.enemies.scout.sprite = sprite;
+      state.enemies.scout.hitFlash = buildWhiteSilhouette(sprite);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.enemyViper, 'ENEMY SQUADRONS', async (img) => {
+      const sprite = await extractChromaKeySprite(img, 256, 44, 40, 2, 'green');
+      if (!sprite) return false;
+      state.enemies.viper.sprite = sprite;
+      state.enemies.viper.hitFlash = buildWhiteSilhouette(sprite);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.enemyGunship, 'ENEMY SQUADRONS', async (img) => {
+      const sprite = await extractChromaKeySprite(img, 320, 56, 52, 2, 'green');
+      if (!sprite) return false;
+      state.enemies.gunship.sprite = sprite;
+      state.enemies.gunship.hitFlash = buildWhiteSilhouette(sprite);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.enemyEscort, 'ENEMY SQUADRONS', async (img) => {
+      const sprite = await extractChromaKeySprite(img, 320, 48, 56, 2, 'magenta');
+      if (!sprite) return false;
+      state.enemies.escort.sprite = sprite;
+      state.enemies.escort.hitFlash = buildWhiteSilhouette(sprite);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.enemyFreighter, 'ENEMY SQUADRONS', async (img) => {
+      const sprite = await extractChromaKeySprite(img, 320, 48, 60, 2, 'magenta');
+      if (!sprite) return false;
+      state.enemies.freighter.sprite = sprite;
+      state.enemies.freighter.hitFlash = buildWhiteSilhouette(sprite);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.enemyNaval, 'ENEMY SQUADRONS', async (img) => {
+      const sprite = await extractChromaKeySprite(img, 320, 52, 76, 2, 'magenta');
+      if (!sprite) return false;
+      state.enemies.navalShip.sprite = sprite;
+      state.enemies.navalShip.hitFlash = buildWhiteSilhouette(sprite);
+      return true;
+    }),
+
+    // 8. All 5 Sector Bosses (8 sprite sheets)
+    runAssetTask(ASSET_URLS.bastionBoss, 'BOSS ARMADA', async (img) => {
+      const bastion = await extractBastionBossArt(img);
+      if (!bastion) return false;
+      state.bastionBoss = bastion;
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.castorBoss, 'BOSS ARMADA', async (img) => {
+      const castor = await extractChromaKeySprite(img, 384, 104, 106, 2, 'magenta');
+      if (!castor) return false;
+      state.twinsBoss.castor = castor;
+      state.twinsBoss.castorHitFlash = buildWhiteSilhouette(castor);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.polluxBoss, 'BOSS ARMADA', async (img) => {
+      const pollux = await extractChromaKeySprite(img, 384, 104, 106, 2, 'magenta');
+      if (!pollux) return false;
+      state.twinsBoss.pollux = pollux;
+      state.twinsBoss.polluxHitFlash = buildWhiteSilhouette(pollux);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.drillerHead, 'BOSS ARMADA', async (img) => {
+      const head = await extractChromaKeySprite(img, 384, 112, 112, 2, 'magenta');
+      if (!head) return false;
+      state.drillerBoss.head = head;
+      state.drillerBoss.headHitFlash = buildWhiteSilhouette(head);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.drillerSegment, 'BOSS ARMADA', async (img) => {
+      const seg = await extractChromaKeySprite(img, 320, 76, 84, 2, 'magenta');
+      if (!seg) return false;
+      state.drillerBoss.segment = seg;
+      state.drillerBoss.segmentHitFlash = buildWhiteSilhouette(seg);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.aegisCore, 'BOSS ARMADA', async (img) => {
+      const core = await extractChromaKeySprite(img, 448, 156, 156, 2, 'green');
+      if (!core) return false;
+      state.aegis9Boss.core = core;
+      state.aegis9Boss.coreHitFlash = buildWhiteSilhouette(core);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.aegisPrism, 'BOSS ARMADA', async (img) => {
+      const prism = await extractChromaKeySprite(img, 256, 46, 60, 2, 'green');
+      if (!prism) return false;
+      state.aegis9Boss.prism = prism;
+      state.aegis9Boss.prismHitFlash = buildWhiteSilhouette(prism);
+      return true;
+    }),
+    runAssetTask(ASSET_URLS.vesperaQueen, 'BOSS ARMADA', async (img) => {
+      const queen = await extractChromaKeySprite(img, 512, 184, 184, 3, 'green');
+      if (!queen) return false;
+      state.vesperaBoss.queen = queen;
+      state.vesperaBoss.queenHitFlash = buildWhiteSilhouette(queen);
+      return true;
+    }),
   ];
 
-  for (const cfg of enemyConfigs) {
-    loadImageAsset(cfg.url, (img) => {
-      extractChromaKeySpriteAsync(img, cfg.workSize, cfg.w, cfg.h, 2, cfg.mode, (sprite) => {
-        state.enemies[cfg.key].sprite = sprite;
-        state.enemies[cfg.key].hitFlash = buildWhiteSilhouette(sprite);
-        state.loadedCount++;
-      });
+  preloadPromise = Promise.all(tasks).then(() => {
+    terminateWorkerPool();
+    emitProgress({
+      loaded: TOTAL_ART_ASSET_COUNT,
+      total: TOTAL_ART_ASSET_COUNT,
+      percent: 100,
+      label: 'ALL SYSTEMS READY',
+      failed: failedCount,
+      done: true,
     });
-  }
+    return state;
+  });
 
-  return cache;
+  return preloadPromise;
 }

@@ -1,0 +1,32 @@
+{
+  "id": "/",
+  "name": "STAR-X 7",
+  "short_name": "STAR-X 7",
+  "description": "A classic 16-bit vertical arcade shoot-'em-up across five planetary-to-space stages with multi-phase bosses and a Scrap Hangar upgrade shop.",
+  "theme_color": "#050814",
+  "background_color": "#050814",
+  "display": "standalone",
+  "orientation": "portrait",
+  "start_url": "/",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { getArtAssets } from '../game/artAssets';
 import { STAGES, WEAPON_LIST } from '../game/constants';
 import { getNextStageInfo, getShopItemCost } from '../game/rules';
 import { getSpriteAtlas } from '../game/sprites';
@@ -76,12 +77,15 @@ export function ScrapHangar({ hud, upgrades, onBuy, onLaunchNext }: ScrapHangarP
         ctx.stroke();
       }
 
-      // Docked STAR-X 7 starfighter (scaled crisp 2.5x)
+      // Docked STAR-X 7 starfighter (high-detail preloaded hero sprite matching active weapon)
       const bob = Math.sin(t * 2.2) * 3;
-      const ship = atlas.playerCenter;
-      const sw = ship.width * 2;
-      const sh = ship.height * 2;
-      ctx.drawImage(ship, Math.floor(cx - sw / 2), Math.floor(cy - sh / 2 + bob), sw, sh);
+      const heroFrames = getArtAssets().heroByWeapon?.[hud.activeWeapon];
+      if (heroFrames) {
+        const ship = heroFrames.center;
+        const sw = ship.width * 2;
+        const sh = ship.height * 2;
+        ctx.drawImage(ship, Math.floor(cx - sw / 2), Math.floor(cy - sh / 2 + bob), sw, sh);
+      }
 
       // Wingman drones orbiting dock if purchased!
       for (let w = 0; w < upgrades.wingmen; w++) {
@@ -97,7 +101,7 @@ export function ScrapHangar({ hud, upgrades, onBuy, onLaunchNext }: ScrapHangarP
 
     raf = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(raf);
-  }, [upgrades.shieldTier, upgrades.wingmen]);
+  }, [hud.activeWeapon, upgrades.shieldTier, upgrades.wingmen]);
 
   const supportCards: Array<{
     id: ShopItemId;

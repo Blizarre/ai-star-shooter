@@ -1,28 +1,14 @@
-// High-detail 16-bit arcade pixel-art sprite cache matching the Game Design Document.
-import type { WeaponId } from './types';
-
-export interface PlayerShipFrames {
-  center: HTMLCanvasElement;
-  left: HTMLCanvasElement;
-  right: HTMLCanvasElement;
-}
+// Sculpted 16-bit procedural sprites for non-image gameplay elements (turrets, pylons,
+// mines, asteroids, drones, wingmen, bullets, pickups, and effects).
+// Hero starfighter, 6 main enemy ships, all 5 bosses, and all 5 biome tilesets are
+// exclusively preloaded from high-detail image assets in artAssets.ts.
 
 export interface SpriteAtlas {
-  playerCenter: HTMLCanvasElement;
-  playerLeft: HTMLCanvasElement;
-  playerRight: HTMLCanvasElement;
-  playerByWeapon: Record<WeaponId, PlayerShipFrames>;
   wingman: HTMLCanvasElement;
-  scout: HTMLCanvasElement;
-  viper: HTMLCanvasElement;
   jungleTurretBase: HTMLCanvasElement;
   jungleTurretHead: HTMLCanvasElement;
-  navalShip: HTMLCanvasElement;
   waterPylon: HTMLCanvasElement;
-  gunship: HTMLCanvasElement;
-  escort: HTMLCanvasElement;
   mineLayer: HTMLCanvasElement;
-  freighter: HTMLCanvasElement;
   asteroidLarge: HTMLCanvasElement;
   asteroidSmall: HTMLCanvasElement;
   scrapSmall: HTMLCanvasElement;
@@ -42,6 +28,7 @@ export interface SpriteAtlas {
   hitFlashCircle: HTMLCanvasElement;
   playerShield: HTMLCanvasElement;
   hiveDrone: HTMLCanvasElement;
+  hiveDroneHitFlash: HTMLCanvasElement;
 }
 
 function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -51,19 +38,6 @@ function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRendering
   const ctx = c.getContext('2d')!;
   ctx.imageSmoothingEnabled = false;
   return [c, ctx];
-}
-
-// Draws crisp 2x2 authentic 16-bit pixel clusters
-function px(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  color: string
-): void {
-  ctx.fillStyle = color;
-  ctx.fillRect(x * 2, y * 2, w * 2, h * 2);
 }
 
 function makePixelCanvas(
@@ -88,132 +62,13 @@ function makePixelCanvas(
   return canvas;
 }
 
-function mirrorHorizontal(src: HTMLCanvasElement): HTMLCanvasElement {
+function buildSilhouetteFlash(src: HTMLCanvasElement): HTMLCanvasElement {
   const [c, ctx] = createCanvas(src.width, src.height);
-  ctx.translate(src.width, 0);
-  ctx.scale(-1, 1);
   ctx.drawImage(src, 0, 0);
-  return c;
-}
-
-// =========================================================================
-// HERO STARFIGHTER (STAR-X 7) — Matches hero_ship_sheet_1797588642779.jpg
-// Logical 26x28 -> 52x56 crisp 16-bit sprite with weapon-morphing hardpoints!
-// =========================================================================
-function buildHeroShip(weapon: WeaponId, bank: 'center' | 'left'): HTMLCanvasElement {
-  const [c, ctx] = createCanvas(52, 56);
-  const shiftL = bank === 'left' ? -1 : 0;
-  const wingShrinkL = bank === 'left' ? 1 : 0;
-
-  // --- Weapon-specific mounted hardpoints (drawn beneath/alongside wings) ---
-  if (weapon === 'plasma') {
-    // Heavy Twin Plasma Rail-Lance barrels protruding forward from inner wings!
-    for (const lx of [7 + shiftL, 17 + shiftL]) {
-      px(ctx, lx, 3, 2, 12, '#070B19');
-      px(ctx, lx, 4, 2, 10, '#64748B');
-      px(ctx, lx, 4, 1, 9, '#E2E8F0');
-      px(ctx, lx, 2, 2, 3, '#22D3EE');
-      px(ctx, lx, 2, 1, 2, '#FFFFFF');
-    }
-  } else if (weapon === 'wave') {
-    // Neon-Magenta Sonic Helix Emitter Prongs framing the nosecone
-    px(ctx, 8 + shiftL, 6, 2, 7, '#090717');
-    px(ctx, 16 + shiftL, 6, 2, 7, '#090717');
-    px(ctx, 8 + shiftL, 7, 2, 5, '#C026D3');
-    px(ctx, 16 + shiftL, 7, 2, 5, '#C026D3');
-    px(ctx, 9 + shiftL, 6, 1, 3, '#F5D0FE');
-    px(ctx, 16 + shiftL, 6, 1, 3, '#F5D0FE');
-  } else if (weapon === 'missiles') {
-    // Twin Lime-Green Micro-Missile Launcher Pods on mid-wing pylons
-    for (const mx of [5 + wingShrinkL, 18 + shiftL]) {
-      px(ctx, mx, 13, 3, 7, '#0A160B');
-      px(ctx, mx + 1, 14, 1, 5, '#475569');
-      px(ctx, mx, 14, 2, 2, '#84CC16');
-      px(ctx, mx, 13, 1, 1, '#ECFCCB');
-    }
-  } else {
-    // Spread Vulcan — Twin golden rotary cannon tips on nose shoulders
-    px(ctx, 9 + shiftL, 7, 2, 5, '#090D1C');
-    px(ctx, 15 + shiftL, 7, 2, 5, '#090D1C');
-    px(ctx, 9 + shiftL, 8, 2, 4, '#D97706');
-    px(ctx, 15 + shiftL, 8, 2, 4, '#D97706');
-    px(ctx, 10 + shiftL, 7, 1, 2, '#FEF08A');
-    px(ctx, 15 + shiftL, 7, 1, 2, '#FEF08A');
-  }
-
-  // --- Dark crisp silhouette outline ---
-  px(ctx, 11 + shiftL, 2, 4, 22, '#070B19'); // central fuselage
-  px(ctx, 10 + shiftL, 5, 6, 18, '#070B19');
-  px(ctx, 6 + wingShrinkL, 13, 14 - wingShrinkL, 10, '#070B19'); // inner wings
-  px(ctx, 2 + wingShrinkL, 17, 22 - wingShrinkL * 2, 7, '#070B19'); // outer delta wings
-  // Twin vertical wingtip stabilizer needles
-  px(ctx, 1 + wingShrinkL, 12, 2, 12, '#070B19');
-  px(ctx, 23 - wingShrinkL, 12, 2, 12, '#070B19');
-  // Twin rear tail fins
-  px(ctx, 8 + shiftL, 21, 3, 5, '#070B19');
-  px(ctx, 15 + shiftL, 21, 3, 5, '#070B19');
-
-  // --- Outer swept delta wings (Cobalt Blue + Silver Specular + Red Insignia) ---
-  const lwX = 3 + wingShrinkL;
-  const lwW = 7 - wingShrinkL;
-  const rwX = 16;
-  const rwW = 7 - wingShrinkL;
-
-  // Left Wing
-  px(ctx, lwX, 18, lwW, 4, '#1E3A8A');
-  px(ctx, lwX + 1, 17, Math.max(2, lwW - 1), 4, '#2563EB');
-  px(ctx, lwX + 2, 16, Math.max(2, lwW - 2), 3, '#60A5FA');
-  px(ctx, lwX + 1, 20, Math.max(2, lwW - 2), 1, '#93C5FD');
-  // Red wingtip stripe & intake accent
-  px(ctx, lwX + 2, 19, 2, 2, '#EF4444');
-  px(ctx, 8 + shiftL, 14, 2, 4, '#DC2626');
-  px(ctx, 9 + shiftL, 14, 1, 2, '#FCA5A5');
-
-  // Right Wing
-  px(ctx, rwX, 18, rwW, 4, '#1E3A8A');
-  px(ctx, rwX, 17, Math.max(2, rwW - 1), 4, '#2563EB');
-  px(ctx, rwX, 16, Math.max(2, rwW - 2), 3, '#60A5FA');
-  px(ctx, rwX + 1, 20, Math.max(2, rwW - 2), 1, '#93C5FD');
-  px(ctx, rwX + 2, 19, 2, 2, '#EF4444');
-  px(ctx, 16 + shiftL, 14, 2, 4, '#DC2626');
-  px(ctx, 16 + shiftL, 14, 1, 2, '#FCA5A5');
-
-  // --- Elongated Wingtip Laser Needles ---
-  px(ctx, 1 + wingShrinkL, 14, 2, 9, '#64748B');
-  px(ctx, 1 + wingShrinkL, 13, 1, 7, '#F1F5F9');
-  px(ctx, 1 + wingShrinkL, 22, 2, 1, '#EF4444');
-
-  px(ctx, 23 - wingShrinkL, 14, 2, 9, '#64748B');
-  px(ctx, 24 - wingShrinkL, 13, 1, 7, '#F1F5F9');
-  px(ctx, 23 - wingShrinkL, 22, 2, 1, '#EF4444');
-
-  // --- Sleek Metallic Silver-White & Blue Central Fuselage ---
-  px(ctx, 11 + shiftL, 3, 4, 20, '#94A3B8');
-  px(ctx, 10 + shiftL, 11, 6, 11, '#CBD5E1');
-  px(ctx, 12 + shiftL, 3, 2, 19, '#F8FAFC'); // crisp center spine highlight
-  px(ctx, 11 + shiftL, 5, 4, 5, '#3B82F6'); // sleek cobalt nose cowling
-  px(ctx, 12 + shiftL, 4, 2, 5, '#93C5FD');
-
-  // --- Glowing Electric-Cyan Cockpit Canopy ---
-  px(ctx, 11 + shiftL, 10, 4, 6, '#082F49');
-  px(ctx, 12 + shiftL, 10, 2, 5, '#0EA5E9');
-  px(ctx, 12 + shiftL, 11, 2, 3, '#38BDF8');
-  px(ctx, 12 + shiftL, 11, 1, 2, '#E0F2FE'); // bright glass glint
-
-  // --- Rear Twin Stabilizer Fins & Engine Thruster Nozzles ---
-  px(ctx, 9 + shiftL, 18, 2, 7, '#64748B');
-  px(ctx, 9 + shiftL, 18, 1, 6, '#E2E8F0');
-  px(ctx, 15 + shiftL, 18, 2, 7, '#64748B');
-  px(ctx, 16 + shiftL, 18, 1, 6, '#E2E8F0');
-
-  // Twin glowing cyan plasma exhaust flames
-  px(ctx, 10 + shiftL, 24, 2, 2, '#0EA5E9');
-  px(ctx, 14 + shiftL, 24, 2, 2, '#0EA5E9');
-  px(ctx, 11 + shiftL, 24, 1, 3, '#67E8F9');
-  px(ctx, 14 + shiftL, 24, 1, 3, '#67E8F9');
-  px(ctx, 11 + shiftL, 24, 1, 1, '#FFFFFF');
-  px(ctx, 14 + shiftL, 24, 1, 1, '#FFFFFF');
-
+  ctx.globalCompositeOperation = 'source-in';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, src.width, src.height);
+  ctx.globalCompositeOperation = 'source-over';
   return c;
 }
 
@@ -353,453 +208,8 @@ function buildWingmanPod(): HTMLCanvasElement {
 }
 
 // =========================================================================
-// SCULPTED 1PX-DETAIL 16-BIT ENEMY ROSTER (ZERO BLOCKY 2x2/3x3 GRIDS!)
+// SCULPTED 1PX-DETAIL 16-BIT NON-IMAGE SPRITES (TURRETS, PROPS, DRONES)
 // =========================================================================
-
-function buildScoutFallback(): HTMLCanvasElement {
-  // Sleek crimson & silver needle-wing dart fighter pointing DOWNWARD (42x38)
-  const [c, ctx] = createSculptCanvas(42, 38);
-  const cx = 21;
-
-  // Swept crimson dart wings
-  const wingGrad = ctx.createLinearGradient(4, 4, 38, 28);
-  wingGrad.addColorStop(0, '#F87171');
-  wingGrad.addColorStop(0.45, '#DC2626');
-  wingGrad.addColorStop(1, '#7F1D1D');
-  drawPolygon(
-    ctx,
-    [
-      [cx, 35],
-      [27, 22],
-      [39, 17],
-      [36, 9],
-      [25, 11],
-      [24, 4],
-      [18, 4],
-      [17, 11],
-      [6, 9],
-      [3, 17],
-      [15, 22],
-    ],
-    wingGrad,
-    '#140614',
-    2
-  );
-
-  // Silver steel wing leading bevels & twin wingtip blasters
-  drawPolygon(ctx, [[8, 12], [17, 13], [16, 19], [6, 16]], '#CBD5E1', '#334155', 1);
-  drawPolygon(ctx, [[34, 12], [25, 13], [26, 19], [36, 16]], '#94A3B8', '#334155', 1);
-
-  // Center armored fuselage spine
-  const spineGrad = ctx.createLinearGradient(cx - 5, 5, cx + 5, 34);
-  spineGrad.addColorStop(0, '#E2E8F0');
-  spineGrad.addColorStop(0.5, '#94A3B8');
-  spineGrad.addColorStop(1, '#475569');
-  drawPolygon(
-    ctx,
-    [
-      [cx, 34],
-      [cx + 5, 21],
-      [cx + 4, 7],
-      [cx - 4, 7],
-      [cx - 5, 21],
-    ],
-    spineGrad,
-    '#140614',
-    1.4
-  );
-
-  // Glowing electric-cyan cockpit canopy
-  ctx.fillStyle = '#0891B2';
-  ctx.beginPath();
-  ctx.ellipse(cx, 20, 3.2, 5.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#67E8F9';
-  ctx.beginPath();
-  ctx.ellipse(cx - 0.8, 19, 1.4, 3.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Rear thruster glow ports
-  ctx.fillStyle = '#FDE047';
-  ctx.fillRect(17, 4, 3, 3);
-  ctx.fillRect(22, 4, 3, 3);
-
-  return hardenSpriteEdges(c, ctx);
-}
-
-function buildViperFallback(): HTMLCanvasElement {
-  // Dark violet/magenta curved twin-fang scissor interceptor pointing DOWNWARD (44x40)
-  const [c, ctx] = createSculptCanvas(44, 40);
-  const cx = 22;
-
-  const hullGrad = ctx.createLinearGradient(4, 4, 40, 34);
-  hullGrad.addColorStop(0, '#E879F9');
-  hullGrad.addColorStop(0.45, '#9333EA');
-  hullGrad.addColorStop(1, '#3B0764');
-
-  // Curved twin-fang crescent wings
-  drawPolygon(
-    ctx,
-    [
-      [cx, 33],
-      [27, 23],
-      [35, 36],
-      [41, 22],
-      [37, 8],
-      [27, 13],
-      [25, 5],
-      [19, 5],
-      [17, 13],
-      [7, 8],
-      [3, 22],
-      [9, 36],
-      [17, 23],
-    ],
-    hullGrad,
-    '#11051F',
-    2
-  );
-
-  // Specular magenta armor ribs on fangs
-  drawPolygon(ctx, [[7, 12], [14, 16], [10, 29], [6, 21]], '#D946EF', '#4C1D95', 1);
-  drawPolygon(ctx, [[37, 12], [30, 16], [34, 29], [38, 21]], '#A21CAF', '#4C1D95', 1);
-
-  // Armored dark-steel central chassis
-  drawPolygon(
-    ctx,
-    [
-      [cx, 32],
-      [27, 19],
-      [25, 9],
-      [19, 9],
-      [17, 19],
-    ],
-    '#475569',
-    '#11051F',
-    1.4
-  );
-
-  // Glowing golden-cyan sensor core
-  ctx.fillStyle = '#06B6D4';
-  ctx.beginPath();
-  ctx.ellipse(cx, 19, 4.2, 5.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#FEF08A';
-  ctx.beginPath();
-  ctx.ellipse(cx, 19.5, 2.2, 2.8, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  return hardenSpriteEdges(c, ctx);
-}
-
-function buildHeavyGunshipFallback(): HTMLCanvasElement {
-  // Broad charcoal & hazard-orange twin-fuselage heavy gunship pointing DOWNWARD (56x52)
-  const [c, ctx] = createSculptCanvas(56, 52);
-  const cx = 28;
-
-  const wingGrad = ctx.createLinearGradient(4, 10, 52, 36);
-  wingGrad.addColorStop(0, '#64748B');
-  wingGrad.addColorStop(0.5, '#334155');
-  wingGrad.addColorStop(1, '#1E293B');
-
-  // Heavy swept gunship wings
-  drawPolygon(
-    ctx,
-    [
-      [6, 14],
-      [50, 14],
-      [53, 27],
-      [44, 34],
-      [12, 34],
-      [3, 27],
-    ],
-    wingGrad,
-    '#090A16',
-    2
-  );
-
-  // Hazard-orange armored trim bands
-  drawPolygon(ctx, [[6, 20], [50, 20], [49, 26], [7, 26]], '#EA580C', '#7C2D12', 1);
-  ctx.fillStyle = '#FDBA74';
-  ctx.fillRect(10, 21, 36, 2);
-
-  // Twin outboard rotary cannon pods
-  for (const pxPos of [8, 42]) {
-    drawPolygon(
-      ctx,
-      [
-        [pxPos, 11],
-        [pxPos + 6, 11],
-        [pxPos + 6, 39],
-        [pxPos, 39],
-      ],
-      '#94A3B8',
-      '#090A16',
-      1.6
-    );
-    ctx.fillStyle = '#F97316';
-    ctx.fillRect(pxPos + 1, 37, 4, 4);
-  }
-
-  // Central twin-boom armored fuselage
-  const hullGrad = ctx.createLinearGradient(18, 6, 38, 46);
-  hullGrad.addColorStop(0, '#CBD5E1');
-  hullGrad.addColorStop(0.5, '#64748B');
-  hullGrad.addColorStop(1, '#334155');
-  drawPolygon(
-    ctx,
-    [
-      [20, 6],
-      [36, 6],
-      [39, 34],
-      [cx, 48],
-      [17, 34],
-    ],
-    hullGrad,
-    '#090A16',
-    2
-  );
-
-  // Glowing crimson-amber cockpit visor
-  drawPolygon(
-    ctx,
-    [
-      [22, 27],
-      [34, 27],
-      [32, 38],
-      [cx, 42],
-      [24, 38],
-    ],
-    '#F43F5E',
-    '#450A0A',
-    1.5
-  );
-  ctx.fillStyle = '#FEF08A';
-  ctx.fillRect(25, 30, 6, 4);
-
-  return hardenSpriteEdges(c, ctx);
-}
-
-function buildEscortFallback(): HTMLCanvasElement {
-  // Heavy vanguard shield cruiser pointing DOWNWARD with curved electric-cyan energy bumper (48x56)
-  const [c, ctx] = createSculptCanvas(48, 56);
-  const cx = 24;
-
-  // Armored cruiser chassis
-  const hullGrad = ctx.createLinearGradient(8, 6, 40, 44);
-  hullGrad.addColorStop(0, '#CBD5E1');
-  hullGrad.addColorStop(0.5, '#64748B');
-  hullGrad.addColorStop(1, '#1E293B');
-  drawPolygon(
-    ctx,
-    [
-      [16, 5],
-      [32, 5],
-      [42, 22],
-      [43, 40],
-      [34, 47],
-      [14, 47],
-      [5, 40],
-      [6, 22],
-    ],
-    hullGrad,
-    '#090D1C',
-    2
-  );
-
-  // Armored side sponsons & rivets
-  drawPolygon(ctx, [[9, 20], [16, 17], [16, 38], [9, 36]], '#94A3B8', '#1E293B', 1.2);
-  drawPolygon(ctx, [[39, 20], [32, 17], [32, 38], [39, 36]], '#475569', '#1E293B', 1.2);
-
-  // Central crimson reactor core
-  ctx.fillStyle = '#BE123C';
-  ctx.beginPath();
-  ctx.arc(cx, 27, 6.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#0F172A';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  ctx.fillStyle = '#FDE047';
-  ctx.beginPath();
-  ctx.arc(cx, 27, 3, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Glowing electric-cyan curved front energy shield bumper (leading bottom edge)
-  ctx.strokeStyle = '#0284C7';
-  ctx.lineWidth = 7;
-  ctx.beginPath();
-  ctx.arc(cx, 32, 19, Math.PI * 0.16, Math.PI * 0.84);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#38BDF8';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.arc(cx, 32, 19, Math.PI * 0.18, Math.PI * 0.82);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#E0F2FE';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.arc(cx, 32, 19, Math.PI * 0.24, Math.PI * 0.76);
-  ctx.stroke();
-
-  return hardenSpriteEdges(c, ctx);
-}
-
-function buildFreighterFallback(): HTMLCanvasElement {
-  // Armored golden-brass & steel scrap cargo freighter pointing DOWNWARD (48x60)
-  const [c, ctx] = createSculptCanvas(48, 60);
-  const cx = 24;
-
-  // Heavy industrial gold-brass outer hull
-  const goldGrad = ctx.createLinearGradient(6, 6, 42, 54);
-  goldGrad.addColorStop(0, '#FEF08A');
-  goldGrad.addColorStop(0.45, '#F59E0B');
-  goldGrad.addColorStop(1, '#92400E');
-  drawPolygon(
-    ctx,
-    [
-      [12, 7],
-      [36, 7],
-      [43, 18],
-      [43, 45],
-      [35, 55],
-      [13, 55],
-      [5, 45],
-      [5, 18],
-    ],
-    goldGrad,
-    '#1C1004',
-    2
-  );
-
-  // Dark steel central cargo bay
-  drawPolygon(
-    ctx,
-    [
-      [11, 16],
-      [37, 16],
-      [37, 46],
-      [11, 46],
-    ],
-    '#334155',
-    '#1C1004',
-    1.6
-  );
-
-  // Twin glowing cyan containment canisters
-  for (const bx of [14, 26]) {
-    const canGrad = ctx.createLinearGradient(bx, 19, bx + 8, 43);
-    canGrad.addColorStop(0, '#E0F2FE');
-    canGrad.addColorStop(0.45, '#38BDF8');
-    canGrad.addColorStop(1, '#0369A1');
-    ctx.fillStyle = canGrad;
-    ctx.fillRect(bx, 19, 8, 24);
-    ctx.strokeStyle = '#0F172A';
-    ctx.lineWidth = 1.4;
-    ctx.strokeRect(bx, 19, 8, 24);
-    // Steel containment ribs
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillRect(bx, 25, 8, 2);
-    ctx.fillRect(bx, 35, 8, 2);
-  }
-
-  // Forward armored cockpit bridge
-  drawPolygon(
-    ctx,
-    [
-      [16, 47],
-      [32, 47],
-      [29, 53],
-      [19, 53],
-    ],
-    '#64748B',
-    '#1C1004',
-    1.4
-  );
-  ctx.fillStyle = '#FDE047';
-  ctx.fillRect(cx - 5, 49, 10, 2);
-
-  // 4 rear thruster nozzles
-  ctx.fillStyle = '#475569';
-  for (const tx of [12, 18, 26, 32]) {
-    ctx.fillRect(tx, 3, 4, 5);
-  }
-
-  return hardenSpriteEdges(c, ctx);
-}
-
-function buildNavalDestroyerFallback(): HTMLCanvasElement {
-  // Sharp armored steel naval destroyer warship pointing DOWNWARD (52x76)
-  const [c, ctx] = createSculptCanvas(52, 76);
-  const cx = 26;
-
-  // Tapered warship hull pointing downward (prow at bottom, stern at top)
-  const hullGrad = ctx.createLinearGradient(10, 8, 42, 70);
-  hullGrad.addColorStop(0, '#CBD5E1');
-  hullGrad.addColorStop(0.5, '#64748B');
-  hullGrad.addColorStop(1, '#334155');
-  drawPolygon(
-    ctx,
-    [
-      [17, 4],
-      [35, 4],
-      [41, 20],
-      [41, 52],
-      [34, 66],
-      [cx, 74],
-      [18, 66],
-      [11, 52],
-      [11, 20],
-    ],
-    hullGrad,
-    '#061022',
-    2
-  );
-
-  // Armored steel deck & centerline walkway
-  drawPolygon(
-    ctx,
-    [
-      [19, 8],
-      [33, 8],
-      [37, 22],
-      [37, 50],
-      [cx, 69],
-      [15, 50],
-      [15, 22],
-    ],
-    '#475569',
-    '#1E293B',
-    1.2
-  );
-  ctx.fillStyle = '#94A3B8';
-  ctx.fillRect(cx - 1.5, 10, 3, 54);
-
-  // Aft orange missile battery (top stern)
-  drawPolygon(ctx, [[19, 11], [33, 11], [33, 21], [19, 21]], '#334155', '#0F172A', 1.4);
-  ctx.fillStyle = '#F59E0B';
-  ctx.fillRect(21, 13, 4, 6);
-  ctx.fillRect(27, 13, 4, 6);
-
-  // Terraced central bridge superstructure with glowing cyan windows
-  drawPolygon(ctx, [[17, 26], [35, 26], [35, 44], [17, 44]], '#CBD5E1', '#0F172A', 1.6);
-  drawPolygon(ctx, [[20, 29], [32, 29], [32, 41], [20, 41]], '#94A3B8', '#1E293B', 1.2);
-  ctx.fillStyle = '#22D3EE';
-  ctx.fillRect(21, 38, 10, 3);
-  ctx.fillStyle = '#EF4444';
-  ctx.beginPath();
-  ctx.arc(cx, 33, 2.2, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Forward twin naval gun turret (near lower prow)
-  drawPolygon(ctx, [[20, 49], [32, 49], [31, 58], [21, 58]], '#E2E8F0', '#0F172A', 1.5);
-  ctx.fillStyle = '#CBD5E1';
-  ctx.fillRect(22, 58, 2.5, 10);
-  ctx.fillRect(27.5, 58, 2.5, 10);
-
-  return hardenSpriteEdges(c, ctx);
-}
 
 function buildJungleTurretBase(): HTMLCanvasElement {
   // 42x42 sculpted octagonal mossy jungle bunker platform (1px detail, zero blocky tiles!)
@@ -1504,41 +914,16 @@ let cachedAtlas: SpriteAtlas | null = null;
 export function getSpriteAtlas(): SpriteAtlas {
   if (cachedAtlas) return cachedAtlas;
 
-  const makeWeaponFrames = (weapon: WeaponId): PlayerShipFrames => {
-    const left = buildHeroShip(weapon, 'left');
-    return {
-      center: buildHeroShip(weapon, 'center'),
-      left,
-      right: mirrorHorizontal(left),
-    };
-  };
-
-  const playerByWeapon: Record<WeaponId, PlayerShipFrames> = {
-    vulcan: makeWeaponFrames('vulcan'),
-    plasma: makeWeaponFrames('plasma'),
-    wave: makeWeaponFrames('wave'),
-    missiles: makeWeaponFrames('missiles'),
-  };
-
   const scrapSmall = makePixelCanvas(SCRAP_SMALL, SCRAP_PALETTE, 2);
   const scrapLarge = makePixelCanvas(SCRAP_LARGE, SCRAP_PALETTE, 2);
+  const hiveDrone = buildHiveDrone();
 
   cachedAtlas = {
-    playerCenter: playerByWeapon.vulcan.center,
-    playerLeft: playerByWeapon.vulcan.left,
-    playerRight: playerByWeapon.vulcan.right,
-    playerByWeapon,
     wingman: buildWingmanPod(),
-    scout: buildScoutFallback(),
-    viper: buildViperFallback(),
     jungleTurretBase: buildJungleTurretBase(),
     jungleTurretHead: buildJungleTurretHead(),
-    navalShip: buildNavalDestroyerFallback(),
     waterPylon: buildWaterPylon(),
-    gunship: buildHeavyGunshipFallback(),
-    escort: buildEscortFallback(),
     mineLayer: buildMineLayer(),
-    freighter: buildFreighterFallback(),
     asteroidLarge: buildAsteroid(56, 'large'),
     asteroidSmall: buildAsteroid(32, 'small'),
     scrapSmall,
@@ -1557,7 +942,8 @@ export function getSpriteAtlas(): SpriteAtlas {
     shadowOval: buildShadowOval(),
     hitFlashCircle: buildHitFlashCircle(),
     playerShield: buildPlayerShield(),
-    hiveDrone: buildHiveDrone(),
+    hiveDrone,
+    hiveDroneHitFlash: buildSilhouetteFlash(hiveDrone),
   };
   return cachedAtlas;
 }

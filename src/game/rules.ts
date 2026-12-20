@@ -473,14 +473,24 @@ export function isOneCoinClear(outcome: 'victory' | 'defeat', coinsUsed: number)
 }
 
 /**
- * Stage 1 Boss (Ironclad Bastion) keeps its central dreadnought hull invincible
- * behind armored shielding until both Left and Right Wing Cannons are destroyed.
+ * Multi-part bosses keep their central core invincible behind armored shielding
+ * until all of their destructible parts are destroyed (except Castor & Pollux,
+ * which have no separate core and fight as twin interceptors).
  */
 export function isBossCoreInvincible(
   bossId: BossId,
   parts: ReadonlyArray<{ alive: boolean }>
 ): boolean {
-  return bossId === 'bastion' && parts.some((part) => part.alive);
+  if (bossId === 'twins') return false;
+  return parts.some((part) => part.alive);
+}
+
+export function getBossShieldHintText(bossId: BossId): string {
+  if (bossId === 'bastion') return 'ARMORED! BREAK GUNS';
+  if (bossId === 'driller') return 'ARMORED! BREAK SEGMENTS';
+  if (bossId === 'aegis9') return 'SHIELDED! BREAK PRISMS';
+  if (bossId === 'vespera') return 'SHIELDED! BREAK DRONES';
+  return 'SHIELDED! BREAK PARTS';
 }
 
 export const PLAYER_SHIP_LENGTH = 60;
@@ -585,6 +595,82 @@ export function hasHudSnapshotChanged(
     return true;
   }
   return false;
+}
+
+export const BOSS_ENTRY_SPEED = 115;
+export const TWINS_ENTRY_HALF_SPAN = 144;
+
+/**
+ * Advances a boss vertically toward its entry targetY until latched as entered.
+ * Once `entered` is true, vertical oscillation above `targetY` never re-triggers entry.
+ */
+export function stepBossEntryDescent(
+  y: number,
+  targetY: number,
+  dt: number,
+  speed = BOSS_ENTRY_SPEED
+): { y: number; entered: boolean } {
+  if (y >= targetY) {
+    return { y: targetY, entered: true };
+  }
+  const nextY = Math.min(targetY, y + speed * Math.max(0, dt));
+  return { y: nextY, entered: nextY >= targetY };
+}
+
+/**
+ * Computes C0-continuous boss center coordinates from an integrated `motionPhase`
+ * that starts at 0 the instant entry finishes, guaranteeing 0px teleportation.
+ */
+export function computeBossMotionPosition(
+  bossId: BossId,
+  motionPhase: number,
+  playfieldWidth: number,
+  targetY: number
+): { x: number; y: number } {
+  const cx = playfieldWidth * 0.5;
+  if (bossId === 'bastion') {
+    return {
+      x: cx + Math.sin(motionPhase * 0.85) * 98,
+      y: targetY,
+    };
+  }
+  if (bossId === 'driller') {
+    return {
+      x: cx + Math.sin(motionPhase * 1.35) * 146,
+      y: targetY + Math.sin(motionPhase * 2.05) * 44,
+    };
+  }
+  if (bossId === 'aegis9') {
+    return {
+      x: cx + Math.sin(motionPhase * 0.7) * 82,
+      y: targetY + Math.sin(motionPhase * 1.4) * 18,
+    };
+  }
+  if (bossId === 'vespera') {
+    return {
+      x: cx + Math.sin(motionPhase * 0.85) * 82,
+      y: targetY + Math.sin(motionPhase * 1.15) * 16,
+    };
+  }
+  return { x: cx, y: targetY };
+}
+
+/**
+ * Computes C0-continuous figure-8 position for Stage 2 Twin Interceptors (Castor / Pollux).
+ * At `motionPhase = 0`, Castor starts at `(cx - 144, targetY)` and Pollux at `(cx + 144, targetY)`,
+ * matching their straight-down entry lanes with zero horizontal or vertical jump.
+ */
+export function computeTwinPosition(
+  index: 0 | 1,
+  motionPhase: number,
+  playfieldWidth: number,
+  targetY: number
+): { x: number; y: number } {
+  const sign = index === 0 ? -1 : 1;
+  return {
+    x: playfieldWidth * 0.5 + sign * Math.cos(motionPhase * 1.12) * TWINS_ENTRY_HALF_SPAN,
+    y: targetY - sign * Math.sin(motionPhase * 2.24) * 42,
+  };
 }
 
 
