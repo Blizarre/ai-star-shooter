@@ -231,7 +231,7 @@ test('Stage 2-5 HP scaling ramps up cleanly without altering Stage 1, and blocks
   );
 });
 
-test('16-bit soundtrack arrangements have 8 full 64-step multi-layer tracks and safe Node instantiation', () => {
+test('Epic 16-bar soundtrack arrangements have 8 full 256-step multi-section tracks and safe Node instantiation', () => {
   const expectedTracks: MusicTrack[] = [
     'title',
     'jungle',
@@ -251,14 +251,27 @@ test('16-bit soundtrack arrangements have 8 full 64-step multi-layer tracks and 
     assert.ok(track.bpm >= 100 && track.bpm <= 180, `${key} BPM ${track.bpm} out of range`);
     assert.ok(track.swing >= 0 && track.swing <= 0.2, `${key} swing out of range`);
     assert.ok(track.echoMix >= 0 && track.echoMix <= 0.5, `${key} echoMix out of range`);
+    assert.ok(track.reverbMix >= 0 && track.reverbMix <= 0.6, `${key} reverbMix out of range`);
 
-    assert.equal(track.lead.length, 64, `${key} lead must have 64 steps`);
-    assert.equal(track.bass.length, 64, `${key} bass must have 64 steps`);
-    assert.equal(track.arp.length, 64, `${key} arp must have 64 steps`);
+    assert.equal(track.lead.length, 256, `${key} lead must have 256 steps (16 bars)`);
+    assert.equal(track.counter.length, 256, `${key} counter-melody must have 256 steps (16 bars)`);
+    assert.equal(track.bass.length, 256, `${key} bass must have 256 steps (16 bars)`);
+    assert.equal(track.arp.length, 256, `${key} arp must have 256 steps (16 bars)`);
     assert.notEqual(track.lead[0], -1, `${key} lead must not start with sustain`);
+    assert.notEqual(track.counter[0], -1, `${key} counter must not start with sustain`);
     assert.notEqual(track.bass[0], -1, `${key} bass must not start with sustain`);
 
-    assert.equal(track.chords.length, 8, `${key} must define 8 half-bar chords`);
+    // Ensure Sections A, A', B, and C actually evolve melodically rather than repeating a 4-bar loop
+    const secA = track.lead.slice(0, 64).join(',');
+    const secA2 = track.lead.slice(64, 128).join(',');
+    const secB = track.lead.slice(128, 192).join(',');
+    const secC = track.lead.slice(192, 256).join(',');
+    assert.notEqual(secA2, secA, `${key} Section A' should evolve beyond Section A`);
+    assert.notEqual(secB, secA, `${key} Section B bridge must contrast with Section A`);
+    assert.notEqual(secC, secA, `${key} Section C climax must differ from Section A`);
+    assert.notEqual(secC, secB, `${key} Section C climax must differ from Section B`);
+
+    assert.equal(track.chords.length, 32, `${key} must define 32 half-bar chords across 16 bars`);
     for (const chord of track.chords) {
       assert.ok(chord.length >= 3, `${key} chords must be polyphonic (3+ notes)`);
       for (const midi of chord) {
@@ -266,10 +279,27 @@ test('16-bit soundtrack arrangements have 8 full 64-step multi-layer tracks and 
       }
     }
 
+    for (const layer of [track.lead, track.counter, track.bass, track.arp]) {
+      for (const midi of layer) {
+        assert.ok(
+          midi === 0 || midi === -1 || (midi >= 24 && midi <= 108),
+          `${key} note MIDI ${midi} out of range`
+        );
+      }
+    }
+
     for (const hitStep of track.brassHits) {
       assert.ok(
-        Number.isInteger(hitStep) && hitStep >= 0 && hitStep < 64,
-        `${key} brassHit ${hitStep} out of 0..63 range`
+        Number.isInteger(hitStep) && hitStep >= 0 && hitStep < 256,
+        `${key} brassHit ${hitStep} out of 0..255 range`
+      );
+    }
+
+    assert.ok(track.impactHits.length >= 2, `${key} should have cinematic section impacts`);
+    for (const hitStep of track.impactHits) {
+      assert.ok(
+        Number.isInteger(hitStep) && hitStep >= 0 && hitStep < 256,
+        `${key} impactHit ${hitStep} out of 0..255 range`
       );
     }
   }
