@@ -1,6 +1,10 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {preloadAllArtAssets} from './game/artAssets';
 import './index.css';
+
+// Start loading essential stage & sprite assets immediately instead of waiting for React mount
+void preloadAllArtAssets();
 
 if (import.meta.env.DEV) {
   if (!document.querySelector('link[rel="manifest"]')) {

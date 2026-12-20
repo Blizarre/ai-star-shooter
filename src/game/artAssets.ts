@@ -1,7 +1,7 @@
 // High-detail 16-bit pixel-art asset preloader & offscreen processor.
-// Preloads all 29 biome tiles, hero starfighter loadouts, enemy ships, and boss sprites
-// up front behind the Loading Screen using a parallel Web Worker pool for chroma-key
-// extraction, then terminates the workers once all textures are baked into offscreen canvases.
+// Loads essential assets (hero, enemies, and active stage) first with bounded
+// concurrency for instant mobile startup, then silently warms up remaining
+// stages in the background.
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH } from './constants';
 import type { WeaponId } from './types';
 
@@ -109,8 +109,9 @@ export const JUNGLE_TILE_HEIGHT = 480;
 export const BIOME_TILE_HEIGHT = PLAYFIELD_HEIGHT; // 640
 
 const BASE_URL = (import.meta.env?.BASE_URL ?? '/').replace(/\/+$/, '');
+const ASSET_CACHE_VER = '2';
 const assetUrl = (relativePath: string): string =>
-  `${BASE_URL}/${relativePath.replace(/^\/+/, '')}`;
+  `${BASE_URL}/${relativePath.replace(/^\/+/, '')}?v=${ASSET_CACHE_VER}`;
 
 const ASSET_URLS = {
   jungle: [
@@ -185,11 +186,9 @@ function emitProgress(next: ArtLoadProgress): void {
 }
 
 // =========================================================================
-// PARALLEL WEB WORKER POOL FOR FAST CHROMA-KEY PIXEL EXTRACTION AT BOOT
+// FAST CHROMA-KEY PIXEL EXTRACTION (BOUNDARY FLOOD-FILL + EDGE DEFRINGE)
 // =========================================================================
 
-// Self-contained pure function serialized into Blob Workers AND used directly as
-// the main-thread fallback (zero duplication; references only standard JS builtins).
 function processChromaKeySync(
   buffer: ArrayBuffer,
   workSize: number,
@@ -326,85 +325,6 @@ function processChromaKeySync(
   return { buffer: data.buffer, minX, minY, maxX, maxY };
 }
 
-interface PendingWorkerJob {
-  resolve: (result: ChromaKeyResult) => void;
-  reject: () => void;
-}
-
-let workerPool: Worker[] = [];
-let workerCursor = 0;
-let workerPoolFailed = false;
-let nextWorkerJobId = 1;
-const pendingWorkerJobs = new Map<number, PendingWorkerJob>();
-
-function getNextWorker(): Worker | null {
-  if (workerPoolFailed) return null;
-  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
-    workerPoolFailed = true;
-    return null;
-  }
-
-  if (workerPool.length === 0) {
-    try {
-      const poolSize = Math.min(
-        4,
-        Math.max(2, (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 2) || 2)
-      );
-      const workerScript = `const run = (${processChromaKeySync.toString()});
-self.onmessage = function(e) {
-  const m = e.data;
-  const r = run(m.buffer, m.workSize, m.mode);
-  self.postMessage({ id: m.id, buffer: r.buffer, minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY }, [r.buffer]);
-};`;
-      const blob = new Blob([workerScript], { type: 'application/javascript' });
-      const url = URL.createObjectURL(blob);
-      try {
-        for (let i = 0; i < poolSize; i++) {
-          const worker = new Worker(url);
-          worker.onmessage = (ev: MessageEvent<{ id: number } & ChromaKeyResult>) => {
-            const { id, buffer, minX, minY, maxX, maxY } = ev.data;
-            const job = pendingWorkerJobs.get(id);
-            if (job) {
-              pendingWorkerJobs.delete(id);
-              job.resolve({ buffer, minX, minY, maxX, maxY });
-            }
-          };
-          worker.onerror = () => {
-            workerPoolFailed = true;
-            terminateWorkerPool();
-            for (const [, job] of pendingWorkerJobs) {
-              job.reject();
-            }
-            pendingWorkerJobs.clear();
-          };
-          workerPool.push(worker);
-        }
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-    } catch {
-      workerPoolFailed = true;
-      terminateWorkerPool();
-      return null;
-    }
-  }
-
-  if (workerPool.length === 0) return null;
-  return workerPool[workerCursor++ % workerPool.length];
-}
-
-function terminateWorkerPool(): void {
-  for (const w of workerPool) {
-    try {
-      w.terminate();
-    } catch {
-      // Ignore termination errors
-    }
-  }
-  workerPool = [];
-  workerCursor = 0;
-}
-
 function yieldTick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -417,36 +337,14 @@ async function runChromaKey(
   workCanvas: HTMLCanvasElement;
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
 } | null> {
+  await yieldTick();
   const [workCanvas, wctx] = createOffscreen(workSize, workSize);
   wctx.imageSmoothingEnabled = true;
   wctx.imageSmoothingQuality = 'high';
   wctx.drawImage(img, 0, 0, workSize, workSize);
 
   const imgData = wctx.getImageData(0, 0, workSize, workSize);
-  const worker = getNextWorker();
-
-  let res: ChromaKeyResult | null = null;
-  if (worker) {
-    try {
-      res = await new Promise<ChromaKeyResult>((resolve, reject) => {
-        const id = nextWorkerJobId++;
-        pendingWorkerJobs.set(id, { resolve, reject });
-        try {
-          worker.postMessage({ id, buffer: imgData.data.buffer, workSize, mode }, [imgData.data.buffer]);
-        } catch {
-          pendingWorkerJobs.delete(id);
-          workerPoolFailed = true;
-          reject();
-        }
-      });
-    } catch {
-      // Fall back to synchronous processing on a fresh buffer copy
-      const fallbackData = wctx.getImageData(0, 0, workSize, workSize);
-      res = processChromaKeySync(fallbackData.data.buffer, workSize, mode);
-    }
-  } else {
-    res = processChromaKeySync(imgData.data.buffer, workSize, mode);
-  }
+  const res = processChromaKeySync(imgData.data.buffer, workSize, mode);
 
   if (!res || res.maxX <= res.minX || res.maxY <= res.minY) return null;
   const outData = new ImageData(new Uint8ClampedArray(res.buffer), workSize, workSize);
@@ -788,26 +686,36 @@ async function extractBastionBossArt(img: HTMLImageElement): Promise<BastionArtS
 function loadImageElement(url: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image();
-    img.decoding = 'async';
     let settled = false;
     const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
+      window.clearTimeout(timeoutId);
       resolve(ok && img.naturalWidth > 0 && img.naturalHeight > 0 ? img : null);
     };
-    img.onload = () => {
-      if (typeof img.decode === 'function') {
-        img.decode().then(
-          () => finish(true),
-          () => finish(true)
-        );
-      } else {
-        finish(true);
-      }
-    };
+    const timeoutId = window.setTimeout(() => finish(false), 15000);
+    // Resolve immediately on onload instead of awaiting img.decode(), which queues
+    // serialized GPU uploads in iOS Safari WebKit even for offscreen 2D canvas blits.
+    img.onload = () => finish(true);
     img.onerror = () => finish(false);
     img.src = url;
   });
+}
+
+async function runWithConcurrency(
+  jobs: Array<() => Promise<void>>,
+  concurrency: number
+): Promise<void> {
+  if (jobs.length === 0) return;
+  let nextIdx = 0;
+  const workerCount = Math.min(concurrency, jobs.length);
+  const runWorker = async () => {
+    while (nextIdx < jobs.length) {
+      const idx = nextIdx++;
+      await jobs[idx]();
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, runWorker));
 }
 
 function createEmptyCache(): LoadedArtAssets {
@@ -884,10 +792,25 @@ export function subscribeArtLoadProgress(
   };
 }
 
+function getInitialTargetStage(): number {
+  if (typeof window === 'undefined') return 1;
+  try {
+    const stageParam = Number(new URLSearchParams(window.location.search).get('stage') || '1');
+    if (Number.isFinite(stageParam) && stageParam >= 1 && stageParam <= 5) {
+      return Math.floor(stageParam);
+    }
+  } catch {
+    // Ignore malformed query strings
+  }
+  return 1;
+}
+
 /**
- * Preloads and preprocesses ALL 29 high-detail art assets (hero starfighter,
- * all 5 biome tilesets, all 6 enemy ship sprites, and all 5 bosses) in parallel
- * before the title screen or gameplay starts so zero low-res fallbacks ever appear.
+ * Two-phase priority asset preloader:
+ * - Phase 1 (blocking): Hero starfighter, all 6 enemy squadrons, and the target stage's
+ *   biome tiles + boss (10-13 lightweight assets, ~450-650 KB) with bounded concurrency (6).
+ * - Phase 2 (background): Silently warms up the remaining 4 stages (concurrency 3) after
+ *   the title screen is already interactive.
  */
 export function preloadAllArtAssets(
   onProgress?: (progress: ArtLoadProgress) => void
@@ -916,60 +839,30 @@ export function preloadAllArtAssets(
     return preloadPromise;
   }
 
-  let settledCount = 0;
-  let failedCount = 0;
-
-  const markAssetDone = (label: string, ok: boolean) => {
-    settledCount++;
-    if (ok) {
-      state.loadedCount++;
-    } else {
-      failedCount++;
-    }
-    const percent = Math.min(100, Math.round((settledCount / TOTAL_ART_ASSET_COUNT) * 100));
-    emitProgress({
-      loaded: settledCount,
-      total: TOTAL_ART_ASSET_COUNT,
-      percent,
-      label,
-      failed: failedCount,
-      done: settledCount >= TOTAL_ART_ASSET_COUNT,
-    });
+  type AssetTaskDef = {
+    url: string;
+    label: string;
+    process: (img: HTMLImageElement) => Promise<boolean> | boolean;
   };
 
-  const runAssetTask = async (
-    url: string,
-    label: string,
-    process: (img: HTMLImageElement) => Promise<boolean> | boolean
-  ): Promise<void> => {
-    try {
-      const img = await loadImageElement(url);
-      if (!img) {
-        markAssetDone(label, false);
-        return;
-      }
-      const ok = await process(img);
-      markAssetDone(label, ok);
-    } catch {
-      markAssetDone(label, false);
-    }
-  };
-
-  const tileTask = (
+  const tileDef = (
     url: string,
     label: string,
     tileH: number,
     cropInset: number,
     tint: string,
     assign: (tile: FeatheredTile) => void
-  ) =>
-    runAssetTask(url, label, async (img) => {
+  ): AssetTaskDef => ({
+    url,
+    label,
+    process: async (img) => {
       await yieldTick();
       assign(buildFeatheredTile(img, PLAYFIELD_WIDTH, tileH, cropInset, TILE_FEATHER_PX, tint));
       return true;
-    });
+    },
+  });
 
-  const spriteTask = (
+  const spriteDef = (
     url: string,
     label: string,
     workSize: number,
@@ -978,13 +871,16 @@ export function preloadAllArtAssets(
     pad: number,
     mode: 'magenta' | 'green',
     assign: (sprite: HTMLCanvasElement, flash: HTMLCanvasElement) => void
-  ) =>
-    runAssetTask(url, label, async (img) => {
+  ): AssetTaskDef => ({
+    url,
+    label,
+    process: async (img) => {
       const sprite = await extractChromaKeySprite(img, workSize, maxW, maxH, pad, mode);
       if (!sprite) return false;
       assign(sprite, buildWhiteSilhouette(sprite));
       return true;
-    });
+    },
+  });
 
   const enemySpecs: Array<[string, EnemyArtKey, number, number, number, 'magenta' | 'green']> = [
     [ASSET_URLS.enemyScout, 'scout', 256, 42, 38, 'green'],
@@ -995,86 +891,157 @@ export function preloadAllArtAssets(
     [ASSET_URLS.enemyNaval, 'navalShip', 320, 52, 76, 'magenta'],
   ];
 
-  const tasks: Array<Promise<void>> = [
-    // 1. Hero Starfighter (all 4 weapon loadouts + bank frames)
-    runAssetTask(ASSET_URLS.heroShip, 'STAR-X 7 FIGHTER', async (img) => {
-      const frames = await extractHeroShipFrames(img);
-      if (!frames) return false;
-      state.heroByWeapon = frames;
-      return true;
-    }),
-
-    // 2. All 5 Sector Biomes (fillers + landmarks)
-    tileTask(ASSET_URLS.jungleFiller, 'EMERALD JUNGLE', JUNGLE_TILE_HEIGHT, 0.015, 'rgba(4, 16, 12, 0.14)', (t) => { state.jungleFiller = t; }),
-    ...ASSET_URLS.jungle.map((url, i) =>
-      tileTask(url, 'EMERALD JUNGLE', JUNGLE_TILE_HEIGHT, 0.015, 'rgba(4, 16, 12, 0.14)', (t) => { state.jungleTiles[i] = t; })
-    ),
-    tileTask(ASSET_URLS.seaFiller, 'AZURE ARCHIPELAGO', BIOME_TILE_HEIGHT, 0.018, 'rgba(4, 14, 34, 0.12)', (t) => { state.seaFiller = t; }),
-    ...ASSET_URLS.sea.map((url, i) =>
-      tileTask(url, 'AZURE ARCHIPELAGO', BIOME_TILE_HEIGHT, 0.025, 'rgba(4, 14, 34, 0.12)', (t) => { state.seaTiles[i] = t; })
-    ),
-    tileTask(ASSET_URLS.asteroidFiller, 'ASTEROID BELT', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 4, 16, 0.10)', (t) => { state.asteroidFiller = t; }),
-    tileTask(ASSET_URLS.asteroid, 'ASTEROID BELT', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 4, 16, 0.10)', (t) => { state.asteroidTile = t; }),
-    tileTask(ASSET_URLS.nebulaFiller, 'PRISM NEBULA', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 6, 20, 0.12)', (t) => { state.nebulaFiller = t; }),
-    tileTask(ASSET_URLS.nebula, 'PRISM NEBULA', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 6, 20, 0.12)', (t) => { state.nebulaTile = t; }),
-    tileTask(ASSET_URLS.armadaFiller, 'ARMADA HEART', BIOME_TILE_HEIGHT, 0.018, 'rgba(8, 4, 18, 0.10)', (t) => { state.armadaFiller = t; }),
-    tileTask(ASSET_URLS.armada, 'ARMADA HEART', BIOME_TILE_HEIGHT, 0.018, 'rgba(8, 4, 18, 0.10)', (t) => { state.armadaTile = t; }),
-
-    // 3. All 6 High-Detail Enemy Ship Sprites
+  const coreDefs: AssetTaskDef[] = [
+    {
+      url: ASSET_URLS.heroShip,
+      label: 'STAR-X 7 FIGHTER',
+      process: async (img) => {
+        const frames = await extractHeroShipFrames(img);
+        if (!frames) return false;
+        state.heroByWeapon = frames;
+        return true;
+      },
+    },
     ...enemySpecs.map(([url, key, work, maxW, maxH, mode]) =>
-      spriteTask(url, 'ENEMY SQUADRONS', work, maxW, maxH, 2, mode, (sprite, flash) => {
+      spriteDef(url, 'ENEMY SQUADRONS', work, maxW, maxH, 2, mode, (sprite, flash) => {
         state.enemies[key].sprite = sprite;
         state.enemies[key].hitFlash = flash;
       })
     ),
-
-    // 4. All 5 Sector Bosses (8 sprite sheets)
-    runAssetTask(ASSET_URLS.bastionBoss, 'BOSS ARMADA', async (img) => {
-      const bastion = await extractBastionBossArt(img);
-      if (!bastion) return false;
-      state.bastionBoss = bastion;
-      return true;
-    }),
-    spriteTask(ASSET_URLS.castorBoss, 'BOSS ARMADA', 384, 104, 106, 2, 'magenta', (s, f) => {
-      state.twinsBoss.castor = s;
-      state.twinsBoss.castorHitFlash = f;
-    }),
-    spriteTask(ASSET_URLS.polluxBoss, 'BOSS ARMADA', 384, 104, 106, 2, 'magenta', (s, f) => {
-      state.twinsBoss.pollux = s;
-      state.twinsBoss.polluxHitFlash = f;
-    }),
-    spriteTask(ASSET_URLS.drillerHead, 'BOSS ARMADA', 384, 112, 112, 2, 'magenta', (s, f) => {
-      state.drillerBoss.head = s;
-      state.drillerBoss.headHitFlash = f;
-    }),
-    spriteTask(ASSET_URLS.drillerSegment, 'BOSS ARMADA', 320, 76, 84, 2, 'magenta', (s, f) => {
-      state.drillerBoss.segment = s;
-      state.drillerBoss.segmentHitFlash = f;
-    }),
-    spriteTask(ASSET_URLS.aegisCore, 'BOSS ARMADA', 448, 156, 156, 2, 'green', (s, f) => {
-      state.aegis9Boss.core = s;
-      state.aegis9Boss.coreHitFlash = f;
-    }),
-    spriteTask(ASSET_URLS.aegisPrism, 'BOSS ARMADA', 256, 46, 60, 2, 'green', (s, f) => {
-      state.aegis9Boss.prism = s;
-      state.aegis9Boss.prismHitFlash = f;
-    }),
-    spriteTask(ASSET_URLS.vesperaQueen, 'BOSS ARMADA', 512, 184, 184, 3, 'green', (s, f) => {
-      state.vesperaBoss.queen = s;
-      state.vesperaBoss.queenHitFlash = f;
-    }),
   ];
 
-  preloadPromise = Promise.all(tasks).then(() => {
-    terminateWorkerPool();
+  const stageDefs: Record<number, AssetTaskDef[]> = {
+    1: [
+      tileDef(ASSET_URLS.jungleFiller, 'EMERALD JUNGLE', JUNGLE_TILE_HEIGHT, 0.015, 'rgba(4, 16, 12, 0.14)', (t) => { state.jungleFiller = t; }),
+      ...ASSET_URLS.jungle.map((url, i) =>
+        tileDef(url, 'EMERALD JUNGLE', JUNGLE_TILE_HEIGHT, 0.015, 'rgba(4, 16, 12, 0.14)', (t) => { state.jungleTiles[i] = t; })
+      ),
+      {
+        url: ASSET_URLS.bastionBoss,
+        label: 'SECTOR 1 BOSS',
+        process: async (img) => {
+          const bastion = await extractBastionBossArt(img);
+          if (!bastion) return false;
+          state.bastionBoss = bastion;
+          return true;
+        },
+      },
+    ],
+    2: [
+      tileDef(ASSET_URLS.seaFiller, 'AZURE ARCHIPELAGO', BIOME_TILE_HEIGHT, 0.018, 'rgba(4, 14, 34, 0.12)', (t) => { state.seaFiller = t; }),
+      ...ASSET_URLS.sea.map((url, i) =>
+        tileDef(url, 'AZURE ARCHIPELAGO', BIOME_TILE_HEIGHT, 0.025, 'rgba(4, 14, 34, 0.12)', (t) => { state.seaTiles[i] = t; })
+      ),
+      spriteDef(ASSET_URLS.castorBoss, 'SECTOR 2 BOSS', 384, 104, 106, 2, 'magenta', (s, f) => {
+        state.twinsBoss.castor = s;
+        state.twinsBoss.castorHitFlash = f;
+      }),
+      spriteDef(ASSET_URLS.polluxBoss, 'SECTOR 2 BOSS', 384, 104, 106, 2, 'magenta', (s, f) => {
+        state.twinsBoss.pollux = s;
+        state.twinsBoss.polluxHitFlash = f;
+      }),
+    ],
+    3: [
+      tileDef(ASSET_URLS.asteroidFiller, 'ASTEROID BELT', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 4, 16, 0.10)', (t) => { state.asteroidFiller = t; }),
+      tileDef(ASSET_URLS.asteroid, 'ASTEROID BELT', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 4, 16, 0.10)', (t) => { state.asteroidTile = t; }),
+      spriteDef(ASSET_URLS.drillerHead, 'SECTOR 3 BOSS', 384, 112, 112, 2, 'magenta', (s, f) => {
+        state.drillerBoss.head = s;
+        state.drillerBoss.headHitFlash = f;
+      }),
+      spriteDef(ASSET_URLS.drillerSegment, 'SECTOR 3 BOSS', 320, 76, 84, 2, 'magenta', (s, f) => {
+        state.drillerBoss.segment = s;
+        state.drillerBoss.segmentHitFlash = f;
+      }),
+    ],
+    4: [
+      tileDef(ASSET_URLS.nebulaFiller, 'PRISM NEBULA', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 6, 20, 0.12)', (t) => { state.nebulaFiller = t; }),
+      tileDef(ASSET_URLS.nebula, 'PRISM NEBULA', BIOME_TILE_HEIGHT, 0.018, 'rgba(6, 6, 20, 0.12)', (t) => { state.nebulaTile = t; }),
+      spriteDef(ASSET_URLS.aegisCore, 'SECTOR 4 BOSS', 448, 156, 156, 2, 'green', (s, f) => {
+        state.aegis9Boss.core = s;
+        state.aegis9Boss.coreHitFlash = f;
+      }),
+      spriteDef(ASSET_URLS.aegisPrism, 'SECTOR 4 BOSS', 256, 46, 60, 2, 'green', (s, f) => {
+        state.aegis9Boss.prism = s;
+        state.aegis9Boss.prismHitFlash = f;
+      }),
+    ],
+    5: [
+      tileDef(ASSET_URLS.armadaFiller, 'ARMADA HEART', BIOME_TILE_HEIGHT, 0.018, 'rgba(8, 4, 18, 0.10)', (t) => { state.armadaFiller = t; }),
+      tileDef(ASSET_URLS.armada, 'ARMADA HEART', BIOME_TILE_HEIGHT, 0.018, 'rgba(8, 4, 18, 0.10)', (t) => { state.armadaTile = t; }),
+      spriteDef(ASSET_URLS.vesperaQueen, 'SECTOR 5 BOSS', 512, 184, 184, 3, 'green', (s, f) => {
+        state.vesperaBoss.queen = s;
+        state.vesperaBoss.queenHitFlash = f;
+      }),
+    ],
+  };
+
+  const targetStage = getInitialTargetStage();
+  const essentialDefs: AssetTaskDef[] = [...coreDefs, ...(stageDefs[targetStage] ?? stageDefs[1])];
+  const deferredDefs: AssetTaskDef[] = [];
+  for (let s = 1; s <= 5; s++) {
+    if (s !== targetStage) {
+      deferredDefs.push(...stageDefs[s]);
+    }
+  }
+
+  const essentialTotal = essentialDefs.length;
+  let essentialSettled = 0;
+  let failedCount = 0;
+
+  emitProgress({
+    loaded: 0,
+    total: essentialTotal,
+    percent: 0,
+    label: 'LOADING STAR-X 7',
+    failed: 0,
+    done: false,
+  });
+
+  const makeJob = (def: AssetTaskDef, trackProgress: boolean): (() => Promise<void>) => async () => {
+    let ok = false;
+    try {
+      const img = await loadImageElement(def.url);
+      if (img) {
+        ok = await def.process(img);
+      }
+    } catch {
+      ok = false;
+    }
+
+    if (ok) {
+      state.loadedCount++;
+    } else {
+      failedCount++;
+    }
+
+    if (trackProgress) {
+      essentialSettled++;
+      const percent = Math.min(100, Math.round((essentialSettled / essentialTotal) * 100));
+      emitProgress({
+        loaded: essentialSettled,
+        total: essentialTotal,
+        percent,
+        label: def.label,
+        failed: failedCount,
+        done: essentialSettled >= essentialTotal,
+      });
+    }
+  };
+
+  const essentialJobs = essentialDefs.map((def) => makeJob(def, true));
+  const deferredJobs = deferredDefs.map((def) => makeJob(def, false));
+
+  preloadPromise = runWithConcurrency(essentialJobs, 6).then(() => {
     emitProgress({
-      loaded: TOTAL_ART_ASSET_COUNT,
-      total: TOTAL_ART_ASSET_COUNT,
+      loaded: essentialTotal,
+      total: essentialTotal,
       percent: 100,
       label: 'ALL SYSTEMS READY',
       failed: failedCount,
       done: true,
     });
+    // Silently warm up remaining stages in the background at low concurrency
+    void runWithConcurrency(deferredJobs, 3);
     return state;
   });
 

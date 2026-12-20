@@ -62,14 +62,15 @@ export default defineConfig(({command}) => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['assets/aistudio/**'],
           runtimeCaching: [
             {
-              urlPattern: /\/src\/assets\/images\/.*\.(?:png|jpg|jpeg|webp)$/i,
+              urlPattern: /\/src\/assets\/images\/.*\.(?:png|jpg|jpeg|webp)(?:\?.*)?$/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'starx7-art-cache',
+                cacheName: 'starx7-art-cache-v2',
                 expiration: {
                   maxEntries: 64,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
