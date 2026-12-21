@@ -1,6 +1,10 @@
 # STAR-X 7
 
+Context: Following all the reports about ai-generated video games, I wanted to see what the modern LLMs were capable of with my own eyes. This was built entirely from the [Google AI Studio](https://aistudio.google.com/) prompt using [Gemini 4 Neon](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/) (soundtrack, sound effects, graphics, code).
+
 A classic 16-bit arcade vertical shoot-'em-up built with React, TypeScript, Tailwind CSS, and HTML5 2D Canvas. Pilot the **STAR-X 7** interceptor across five scrolling biomes—from emerald jungle rivers and floating ocean cities to asteroid belts, prism nebulae, and the heart of an alien armada—upgrading your ship between stages in the **Scrap Hangar**.
+
+![STAR-X 7 Gameplay Screenshot](screenshot1.png)
 
 ## Features
 
